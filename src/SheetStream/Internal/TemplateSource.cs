@@ -61,6 +61,9 @@ namespace SheetStream.Internal
         /// <summary>Styles part. Every Excel-saved workbook has one.</summary>
         public string? StylesPart { get; private set; }
 
+        /// <summary>True when the workbook holds macros (a VBA project or an old-style macro sheet), which only macro-enabled file types may.</summary>
+        public bool HasMacros { get; private set; }
+
         /// <summary>Calculation chain part, dropped on save because filled cells make it stale.</summary>
         public string? CalcChainPart { get; private set; }
 
@@ -268,6 +271,7 @@ namespace SheetStream.Internal
                     if (rel.Type.EndsWith("/sharedStrings", StringComparison.Ordinal)) SharedStringsPart = rel.Target;
                     else if (rel.Type.EndsWith("/styles", StringComparison.Ordinal)) StylesPart = rel.Target;
                     else if (rel.Type.EndsWith("/calcChain", StringComparison.Ordinal)) CalcChainPart = rel.Target;
+                    else if (rel.Type.EndsWith("/vbaProject", StringComparison.Ordinal) || rel.Type.EndsWith("acrosheet", StringComparison.OrdinalIgnoreCase)) HasMacros = true;
                 }
 
                 var sheetNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);

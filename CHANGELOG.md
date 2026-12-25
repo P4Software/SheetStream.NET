@@ -2,6 +2,24 @@
 
 All notable changes to SheetStream. Versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.7.1 (2026-12-25)
+
+A reliability release. Most of these problems ended in a workbook Excel refuses to open while `Save()` reported success. Where the library cannot write what was asked, the call now throws and says what to do instead; code that never met the problem is not affected.
+
+### Fixed
+
+- **An `async` builder without a cancellation token is awaited.** `ExcelResults.Excel("x.xlsx", async wb => ...)` compiled as `async void`: the client got an empty workbook, and the rest of the builder then failed on another thread, which ends the process. `ExcelResults.Excel` and `Results.Extensions.Excel` have a new overload that takes a `Func<Workbook, Task>`, so the same code now works. `ExcelPackage.CreateBytes(async wb => ...)` had the same fault; it now gives a compiler warning that names `CreateBytesAsync`, and throws `InvalidOperationException` when the builder has not finished. Code built against an earlier version must be compiled again to benefit.
+- **Decimals read on .NET 11 have no binary noise.** From .NET 11 on, the runtime converts a double to a decimal with every binary digit, so a cell holding 1.1 was read into a `decimal` property as 1.1000000000000000888178419700. `Read<T>` now rounds to 15 significant digits itself, which gives the values .NET 8 and .NET 10 gave.
+- **Dates written into a workbook that counts from 1904 keep their day.** Rows streamed into such a template (`Row().WriteCell`, `LoadFrom*`), and a `DateTimeOffset` set through `Cells`, were four years and a day late. They now use the workbook's own date system.
+- **A sheet that cannot be finished makes `Save()` fail.** When adding the next sheet threw (a table whose header texts are missing or repeated, for example) and the caller went on, the workbook was saved with a damaged sheet. The package now refuses further sheets and `Save()`, and the exception carries the original failure as its `InnerException`, as it now also does after a failed save.
+- **A style of another workbook is refused** with an `ArgumentException`, wherever a style is accepted. A style is an index into its own workbook's style table, so one kept in a static field showed some other format in the next workbook, or made Excel refuse the file. **This can surface in code that seemed to work** because the indexes happened to agree: create the styles again for each workbook. The default style is accepted from anywhere.
+- **Line breaks and tabs in table headers, validation messages and tooltips are kept.** They were written raw in XML attributes, where every parser reads them as spaces. A table with a line break in a header (Alt+Enter in Excel) could not be opened, because the column name no longer matched its cell.
+- **A pivot table field can be placed once** among the rows, columns and filters; a second placement throws `ArgumentException`. Excel refuses such a workbook. The field can still be a data field too.
+- **A copy is declared as the type its extension says.** Filling an `.xltx` into an `.xlsx`, or editing an `.xlsm` into an `.xlsx`, kept the source's type, and Excel refuses a file whose type and extension differ. A path decides by its extension; `OpenTemplate` to a stream makes a template into a workbook; editing in place or from stream to stream keeps the type. A workbook with macros written to `.xlsx` or `.xltx` throws `ArgumentException`, because those types cannot hold them.
+- **One stream as both input and output is refused.** `Edit(stream, stream)` and `OpenTemplate(stream, stream)` wrote the new workbook after the old one. They now throw `ArgumentException` and leave the stream as it was.
+- **More styles than Excel can open are refused.** Creating more than 64,000 cell styles or 206 custom number formats throws `InvalidOperationException`. (Microsoft documents a limit of 200 to 250 number formats depending on the language version; 206 is the most the English Excel 16 opened in our test.)
+- **New styles are written correctly into workbooks made by ClosedXML, MiniExcel and the Open XML SDK.** Their style table uses a namespace prefix, and the styles `Edit` and `OpenTemplate` added to it were written outside that namespace, so Excel refused the file. A date written without a style was enough.
+
 ## 0.7.0 (2026-11-18)
 
 ### Changed

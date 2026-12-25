@@ -99,6 +99,8 @@ namespace SheetStream
         private bool _cache;
 
         private CellStyle? _rowStyle;
+        private StyleSheet? _styles;    // The workbook's styles: a style of another workbook is refused.
+        private bool _date1904;         // The workbook (a template or an edited file) counts dates from 1904.
         private int _lastStyleId;
 
         // Row style combined with a date / date-time / duration format, derived once per row on first use.
@@ -178,9 +180,13 @@ namespace SheetStream
             _plainRow = _rowStyle == null && !_alwaysWriteReference && !_observe && !_cache;
             _rowDigitsLength = Utf8Numbers.Format(rowIndex, _rowDigits, 0);
 
-            // Checked before the row is marked open, so a bad height leaves nothing half written.
+            _styles = workbook.Styles;
+            _date1904 = workbook.Template != null && workbook.Template.Date1904;
+
+            // Checked before the row is marked open, so a bad height or style leaves nothing half written.
             if (options != null)
             {
+                _styles.RequireOwn(style, nameof(options));
                 var h = options.Height;
                 if (h.HasValue && (h.Value < 0 || h.Value > 409)) throw new ArgumentOutOfRangeException(nameof(options), h.Value, "Row height must be between 0 and 409 points.");
             }
@@ -812,8 +818,10 @@ namespace SheetStream
             CellText.EnsureFits((text ?? url).Length, nameof(text));
             EnsureOpen();
             EnsureColumn(); // A link registered for a column the cell cannot be written to would be left behind and break the save.
+            _styles!.RequireOwn(style, nameof(style)); // Likewise.
+            style ??= _styles.Hyperlink;
             _sheet.RegisterHyperlink(RowIndex, NextColumn, url, null, tooltip);
-            return WriteCell(text ?? url, style ?? _sheet.Workbook.Styles.Hyperlink);
+            return WriteCell(text ?? url, style);
         }
 
         /// <summary>Writes a text cell that jumps to a place in this workbook, e.g. <c>"'Summary'!A1"</c>.</summary>
@@ -823,8 +831,10 @@ namespace SheetStream
             CellText.EnsureFits((text ?? location).Length, nameof(text));
             EnsureOpen();
             EnsureColumn();
+            _styles!.RequireOwn(style, nameof(style));
+            style ??= _styles.Hyperlink;
             _sheet.RegisterHyperlink(RowIndex, NextColumn, null, location.TrimStart('#'), tooltip);
-            return WriteCell(text ?? location, style ?? _sheet.Workbook.Styles.Hyperlink);
+            return WriteCell(text ?? location, style);
         }
 
         /// <summary>Writes a numeric cell. NaN and infinities become the <c>#NUM!</c> error, which is what Excel shows for them.</summary>
@@ -910,7 +920,7 @@ namespace SheetStream
             else if (value.TimeOfDay == TimeSpan.Zero) effective = _rowDateStyle ??= styles.WithNumberFormat(_rowStyle, "mm-dd-yy");
             else effective = _rowDateTimeStyle ??= styles.WithNumberFormat(_rowStyle, "m/d/yy h:mm");
             // Not ToOADate: Excel's serials differ from OLE dates before 1 March 1900 (see ExcelDate).
-            var serial = ExcelDate.ToSerial(value);
+            var serial = ExcelDate.ToSerial(value, _date1904);
             BeginCellRaw(effective, null);
             AppendFixed(ValueOpen);
             AppendNumber(serial);
@@ -1143,6 +1153,7 @@ namespace SheetStream
             if (_w == null) throw new InvalidOperationException("Raw cells belong to edited workbooks, whose rows are written through an XML writer.");
 
             EnsureColumn();
+            _styles!.RequireOwn(style, nameof(style));
             FlushStaged();
             _w.WriteStartElement("c");
             // The rules for the address and the style are those of BeginCellRaw; keep the two in step.
@@ -1248,6 +1259,7 @@ namespace SheetStream
         private void BeginCellRaw(CellStyle? style, byte[]? typeAttribute)
         {
             EnsureColumn();
+            _styles!.RequireOwn(style, nameof(style)); // Before anything of the cell is staged.
 
             // One check per cell guarantees room for everything fixed in it (see CellReserve).
             // The row is no longer empty from here on, also if the flush below fails: the row's '>' may already be

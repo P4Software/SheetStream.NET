@@ -68,14 +68,15 @@ namespace SheetStream
         }
 
         /// <summary>
-        /// Opens a workbook from a stream for editing and writes the edited copy to <paramref name="output"/>.
-        /// See <see cref="Edit(string, string, PackageOptions?)"/>.
+        /// Opens a workbook from a stream for editing and writes the edited copy to <paramref name="output"/>, which must
+        /// be a different stream. See <see cref="Edit(string, string, PackageOptions?)"/>.
         /// </summary>
+        /// <exception cref="ArgumentException"><paramref name="output"/> is the stream the workbook is read from.</exception>
         public static ExcelPackage Edit(Stream input, Stream output, bool leaveOpen = false, PackageOptions? options = null)
         {
             if (input == null) throw new ArgumentNullException(nameof(input));
             if (output == null) throw new ArgumentNullException(nameof(output));
-            return OpenTemplate(input, output, leaveOpen, options);
+            return OpenStreams(input, output, nameof(output), leaveOpen, options);
         }
 
         /// <summary>

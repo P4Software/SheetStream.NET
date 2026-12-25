@@ -20,6 +20,19 @@ namespace SheetStream.Styles
         /// <summary>Custom number formats start here; ids below 164 are reserved for Excel's built-ins.</summary>
         private const int FirstCustomNumberFormatId = 164;
 
+        /// <summary>
+        /// Most cell formats a workbook may hold. Microsoft gives about 64,000 as the limit; the Excel we tested opened
+        /// a workbook with 65,430 and refused one with 65,431, even in repair mode. Other parts of the style table take
+        /// from the same room, so the documented figure is used.
+        /// </summary>
+        internal const int MaxCellFormats = 64_000;
+
+        /// <summary>
+        /// Most custom number formats a workbook may hold. Microsoft documents 200 to 250, depending on the language of
+        /// Excel; the English Excel we tested opened a workbook with 206 and refused one with 207.
+        /// </summary>
+        internal const int MaxCustomNumberFormats = 206;
+
         // Built-in number formats (ECMA-376 §18.8.30). A user format matching one of these is mapped to the
         // built-in id instead of a custom entry, which keeps styles.xml small and renders locale-aware.
         private static readonly Dictionary<string, int> BuiltInNumberFormats = new Dictionary<string, int>(StringComparer.Ordinal)
@@ -88,7 +101,7 @@ namespace SheetStream.Styles
             var defaultXf = XfSpec.Default;
             _xfs.Add(defaultXf);
             _xfIndex[defaultXf] = 0;
-            Default = new CellStyle(0);
+            Default = new CellStyle(this, 0);
         }
 
         /// <summary>The workbook default style (Calibri 11, no fill, no border, General format).</summary>
@@ -134,7 +147,7 @@ namespace SheetStream.Styles
 
             var xf = new XfSpec(numFmtId, fontId, fillId, borderId, options.HorizontalAlignment, options.VerticalAlignment, options.WrapText,
                 options.ShrinkToFit, options.Indent, options.TextRotation, options.Protection.Locked, options.Protection.HideFormula, 0);
-            return new CellStyle(RegisterXf(xf));
+            return new CellStyle(this, RegisterXf(xf));
         }
 
         /// <summary>
@@ -162,7 +175,7 @@ namespace SheetStream.Styles
                 _dxfs.Add(spec);
                 _dxfIndex[spec] = id;
             }
-            return new DifferentialStyle(id);
+            return new DifferentialStyle(this, id);
         }
 
         /// <summary>
@@ -179,7 +192,7 @@ namespace SheetStream.Styles
                 // scratch; in a template the index could point at an unrelated style, so parent to Normal.
                 var xf = new XfSpec(0, _hyperlinkFontId, 0, 0, HorizontalAlignment.General, VerticalAlignment.Bottom, false,
                     false, 0, 0, true, false, _appendMode ? 0 : 1);
-                _hyperlinkStyle = new CellStyle(RegisterXf(xf));
+                _hyperlinkStyle = new CellStyle(this, RegisterXf(xf));
                 return _hyperlinkStyle;
             }
         }
@@ -251,6 +264,25 @@ namespace SheetStream.Styles
             return false;
         }
 
+        /// <summary>
+        /// Refuses a style that another workbook created. Its index means nothing here: it would show some other
+        /// style's format, or point past the end of the table and make Excel repair the file. The default style is
+        /// index 0 in every workbook, so it is accepted from anywhere.
+        /// </summary>
+        internal void RequireOwn(CellStyle? style, string parameterName)
+        {
+            if (style != null && !ReferenceEquals(style.Owner, this) && !style.IsDefault) ThrowForeign(parameterName);
+        }
+
+        /// <summary>The same check for a conditional format's style. There is no default one, so every index counts.</summary>
+        internal void RequireOwn(DifferentialStyle style, string parameterName)
+        {
+            if (!ReferenceEquals(style.Owner, this)) ThrowForeign(parameterName);
+        }
+
+        private static void ThrowForeign(string parameterName)
+            => throw new ArgumentException("This style was created by another workbook. A style belongs to the workbook that created it; create it again with this workbook's Styles (for example, build the styles inside the method that writes the workbook instead of keeping them in a static field).", parameterName);
+
         /// <summary>True when <paramref name="id"/> is a valid cell format index for this workbook.</summary>
         internal bool IsValidStyleId(int id) => id >= 0 && id < _xfBase + _xfs.Count;
 
@@ -284,7 +316,7 @@ namespace SheetStream.Styles
         {
             if (!TryGetXf(baseStyle.Id, out var xf) || xf.NumFmtId != 0) return baseStyle;
             var derived = xf.WithNumberFormat(RegisterNumberFormat(formatCode));
-            return new CellStyle(RegisterXf(derived));
+            return new CellStyle(this, RegisterXf(derived));
         }
 
         private int RegisterFont(FontSpec font)
@@ -324,6 +356,9 @@ namespace SheetStream.Styles
             if (string.IsNullOrEmpty(formatCode)) return 0;
             if (BuiltInNumberFormats.TryGetValue(formatCode!, out var builtIn)) return builtIn;
             if (_numberFormatIndex.TryGetValue(formatCode!, out var id)) return id;
+            // Only a new format is refused: a template that already holds more can still be filled with its own.
+            if ((_templateCounts.TryGetValue("numFmts", out var existing) ? existing : 0) + _customNumberFormats.Count >= MaxCustomNumberFormats)
+                throw new InvalidOperationException($"The workbook already has {MaxCustomNumberFormats} custom number formats, and Excel cannot open one with more. Reuse formats: cells that show the same unit or currency can share one style.");
             id = _nextNumberFormatId++;
             _customNumberFormats.Add(new KeyValuePair<int, string>(id, formatCode!));
             _numberFormatIndex[formatCode!] = id;
@@ -334,6 +369,8 @@ namespace SheetStream.Styles
         {
             if (_xfIndex.TryGetValue(xf, out var id)) return id;
             id = _xfBase + _xfs.Count;
+            if (id >= MaxCellFormats)
+                throw new InvalidOperationException($"The workbook already has {MaxCellFormats:N0} different cell styles, and Excel cannot open one with many more. Reuse styles; for colours that follow the value, use a conditional format such as a colour scale.");
             _xfs.Add(xf);
             _xfIndex[xf] = id;
             return id;
@@ -568,11 +605,11 @@ namespace SheetStream.Styles
 
             if (_customNumberFormats.Count > 0)
             {
-                w.WriteStartElement("numFmts");
+                w.WriteStartElement("numFmts", OpenXmlNamespaces.Main);
                 WriteCount(w, _customNumberFormats.Count);
                 foreach (var pair in _customNumberFormats)
                 {
-                    w.WriteStartElement("numFmt");
+                    w.WriteStartElement("numFmt", OpenXmlNamespaces.Main);
                     w.WriteAttributeString("numFmtId", pair.Key.ToString(CultureInfo.InvariantCulture));
                     w.WriteAttributeString("formatCode", XmlTextUtil.Sanitize(pair.Value));
                     w.WriteEndElement();
@@ -580,28 +617,28 @@ namespace SheetStream.Styles
                 w.WriteEndElement();
             }
 
-            w.WriteStartElement("fonts");
+            w.WriteStartElement("fonts", OpenXmlNamespaces.Main);
             WriteCount(w, _fonts.Count);
             foreach (var font in _fonts) font.WriteTo(w);
             w.WriteEndElement();
 
-            w.WriteStartElement("fills");
+            w.WriteStartElement("fills", OpenXmlNamespaces.Main);
             WriteCount(w, _fills.Count);
             WritePatternFill(w, "none", null);
             WritePatternFill(w, "gray125", null);
             for (var i = 2; i < _fills.Count; i++) WritePatternFill(w, "solid", _fills[i]);
             w.WriteEndElement();
 
-            w.WriteStartElement("borders");
+            w.WriteStartElement("borders", OpenXmlNamespaces.Main);
             WriteCount(w, _borders.Count);
             foreach (var border in _borders) border.WriteTo(w);
             w.WriteEndElement();
 
             // Master cell styles: "Normal" (xfId 0) always, plus the built-in "Hyperlink" (xfId 1) when used.
             var hasHyperlink = _hyperlinkFontId >= 0 && !_appendMode;
-            w.WriteStartElement("cellStyleXfs");
+            w.WriteStartElement("cellStyleXfs", OpenXmlNamespaces.Main);
             WriteCount(w, hasHyperlink ? 2 : 1);
-            w.WriteStartElement("xf");
+            w.WriteStartElement("xf", OpenXmlNamespaces.Main);
             w.WriteAttributeString("numFmtId", "0");
             w.WriteAttributeString("fontId", "0");
             w.WriteAttributeString("fillId", "0");
@@ -609,7 +646,7 @@ namespace SheetStream.Styles
             w.WriteEndElement();
             if (hasHyperlink)
             {
-                w.WriteStartElement("xf");
+                w.WriteStartElement("xf", OpenXmlNamespaces.Main);
                 w.WriteAttributeString("numFmtId", "0");
                 w.WriteAttributeString("fontId", _hyperlinkFontId.ToString(CultureInfo.InvariantCulture));
                 w.WriteAttributeString("fillId", "0");
@@ -623,22 +660,22 @@ namespace SheetStream.Styles
             }
             w.WriteEndElement();
 
-            w.WriteStartElement("cellXfs");
+            w.WriteStartElement("cellXfs", OpenXmlNamespaces.Main);
             WriteCount(w, _xfs.Count);
             foreach (var xf in _xfs) xf.WriteTo(w);
             w.WriteEndElement();
 
-            w.WriteStartElement("cellStyles");
+            w.WriteStartElement("cellStyles", OpenXmlNamespaces.Main);
             WriteCount(w, hasHyperlink ? 2 : 1);
             if (hasHyperlink)
             {
-                w.WriteStartElement("cellStyle");
+                w.WriteStartElement("cellStyle", OpenXmlNamespaces.Main);
                 w.WriteAttributeString("name", "Hyperlink");
                 w.WriteAttributeString("xfId", "1");
                 w.WriteAttributeString("builtinId", "8");
                 w.WriteEndElement();
             }
-            w.WriteStartElement("cellStyle");
+            w.WriteStartElement("cellStyle", OpenXmlNamespaces.Main);
             w.WriteAttributeString("name", "Normal");
             w.WriteAttributeString("xfId", "0");
             w.WriteAttributeString("builtinId", "0");
@@ -648,7 +685,7 @@ namespace SheetStream.Styles
             // dxfs follow cellStyles in CT_Stylesheet; conditional formatting rules point here by index.
             if (_dxfs.Count > 0)
             {
-                w.WriteStartElement("dxfs");
+                w.WriteStartElement("dxfs", OpenXmlNamespaces.Main);
                 WriteCount(w, _dxfs.Count);
                 foreach (var dxf in _dxfs) dxf.WriteTo(w);
                 w.WriteEndElement();
@@ -667,15 +704,15 @@ namespace SheetStream.Styles
         /// </summary>
         private static void WritePatternFill(XmlWriter w, string patternType, string? argb)
         {
-            w.WriteStartElement("fill");
-            w.WriteStartElement("patternFill");
+            w.WriteStartElement("fill", OpenXmlNamespaces.Main);
+            w.WriteStartElement("patternFill", OpenXmlNamespaces.Main);
             w.WriteAttributeString("patternType", patternType);
             if (argb != null)
             {
-                w.WriteStartElement("fgColor");
+                w.WriteStartElement("fgColor", OpenXmlNamespaces.Main);
                 w.WriteAttributeString("rgb", argb);
                 w.WriteEndElement();
-                w.WriteStartElement("bgColor");
+                w.WriteStartElement("bgColor", OpenXmlNamespaces.Main);
                 w.WriteAttributeString("indexed", "64");
                 w.WriteEndElement();
             }
@@ -743,31 +780,31 @@ namespace SheetStream.Styles
 
             public void WriteTo(XmlWriter w)
             {
-                w.WriteStartElement("font");
+                w.WriteStartElement("font", OpenXmlNamespaces.Main);
                 if (Bold) WriteEmpty(w, "b");
                 if (Italic) WriteEmpty(w, "i");
                 if (Strike) WriteEmpty(w, "strike");
                 if (Underline) WriteEmpty(w, "u");
-                w.WriteStartElement("sz");
+                w.WriteStartElement("sz", OpenXmlNamespaces.Main);
                 w.WriteAttributeString("val", Size.ToString(CultureInfo.InvariantCulture));
                 w.WriteEndElement();
                 if (Color != null)
                 {
-                    w.WriteStartElement("color");
+                    w.WriteStartElement("color", OpenXmlNamespaces.Main);
                     w.WriteAttributeString("rgb", Color);
                     w.WriteEndElement();
                 }
-                w.WriteStartElement("name");
+                w.WriteStartElement("name", OpenXmlNamespaces.Main);
                 w.WriteAttributeString("val", Name);
                 w.WriteEndElement();
-                w.WriteStartElement("family");
+                w.WriteStartElement("family", OpenXmlNamespaces.Main);
                 w.WriteAttributeString("val", "2");
                 w.WriteEndElement();
                 // Only the theme font may carry a scheme; declaring one on a custom font would let the
                 // theme override the user's chosen name.
                 if (string.Equals(Name, "Calibri", StringComparison.OrdinalIgnoreCase))
                 {
-                    w.WriteStartElement("scheme");
+                    w.WriteStartElement("scheme", OpenXmlNamespaces.Main);
                     w.WriteAttributeString("val", "minor");
                     w.WriteEndElement();
                 }
@@ -776,7 +813,7 @@ namespace SheetStream.Styles
 
             private static void WriteEmpty(XmlWriter w, string name)
             {
-                w.WriteStartElement(name);
+                w.WriteStartElement(name, OpenXmlNamespaces.Main);
                 w.WriteEndElement();
             }
         }
@@ -806,23 +843,23 @@ namespace SheetStream.Styles
             /// <summary>Edge order is fixed by CT_Border: left, right, top, bottom, diagonal.</summary>
             public void WriteTo(XmlWriter w)
             {
-                w.WriteStartElement("border");
+                w.WriteStartElement("border", OpenXmlNamespaces.Main);
                 WriteEdge(w, "left", Left);
                 WriteEdge(w, "right", Right);
                 WriteEdge(w, "top", Top);
                 WriteEdge(w, "bottom", Bottom);
-                w.WriteStartElement("diagonal");
+                w.WriteStartElement("diagonal", OpenXmlNamespaces.Main);
                 w.WriteEndElement();
                 w.WriteEndElement();
             }
 
             private void WriteEdge(XmlWriter w, string edge, BorderStyle style)
             {
-                w.WriteStartElement(edge);
+                w.WriteStartElement(edge, OpenXmlNamespaces.Main);
                 if (style != BorderStyle.None)
                 {
                     w.WriteAttributeString("style", ToXml(style));
-                    w.WriteStartElement("color");
+                    w.WriteStartElement("color", OpenXmlNamespaces.Main);
                     if (Color != null) w.WriteAttributeString("rgb", Color);
                     else w.WriteAttributeString("auto", "1");
                     w.WriteEndElement();
@@ -900,7 +937,7 @@ namespace SheetStream.Styles
                 var hasAlignment = HAlign != HorizontalAlignment.General || VAlign != VerticalAlignment.Bottom || Wrap || Shrink || Indent != 0 || Rotation != 0;
                 var hasProtection = !Locked || HideFormula;
 
-                w.WriteStartElement("xf");
+                w.WriteStartElement("xf", OpenXmlNamespaces.Main);
                 w.WriteAttributeString("numFmtId", NumFmtId.ToString(CultureInfo.InvariantCulture));
                 w.WriteAttributeString("fontId", FontId.ToString(CultureInfo.InvariantCulture));
                 w.WriteAttributeString("fillId", FillId.ToString(CultureInfo.InvariantCulture));
@@ -917,7 +954,7 @@ namespace SheetStream.Styles
                 // CT_Xf children: alignment, then protection.
                 if (hasAlignment)
                 {
-                    w.WriteStartElement("alignment");
+                    w.WriteStartElement("alignment", OpenXmlNamespaces.Main);
                     if (HAlign != HorizontalAlignment.General) w.WriteAttributeString("horizontal", ToXml(HAlign));
                     if (VAlign != VerticalAlignment.Bottom) w.WriteAttributeString("vertical", ToXml(VAlign));
                     if (Rotation != 0) w.WriteAttributeString("textRotation", Rotation.ToString(CultureInfo.InvariantCulture));
@@ -928,7 +965,7 @@ namespace SheetStream.Styles
                 }
                 if (hasProtection)
                 {
-                    w.WriteStartElement("protection");
+                    w.WriteStartElement("protection", OpenXmlNamespaces.Main);
                     if (!Locked) w.WriteAttributeString("locked", "0");
                     if (HideFormula) w.WriteAttributeString("hidden", "1");
                     w.WriteEndElement();
@@ -960,20 +997,20 @@ namespace SheetStream.Styles
             /// <summary>CT_Dxf order: font, numFmt, fill, alignment, protection, border.</summary>
             public void WriteTo(XmlWriter w)
             {
-                w.WriteStartElement("dxf");
+                w.WriteStartElement("dxf", OpenXmlNamespaces.Main);
                 if (Bold || Italic || Underline || Strike || FontColor != null)
                 {
-                    w.WriteStartElement("font");
-                    if (Bold) { w.WriteStartElement("b"); w.WriteEndElement(); }
-                    if (Italic) { w.WriteStartElement("i"); w.WriteEndElement(); }
-                    if (Strike) { w.WriteStartElement("strike"); w.WriteEndElement(); }
-                    if (FontColor != null) { w.WriteStartElement("color"); w.WriteAttributeString("rgb", FontColor); w.WriteEndElement(); }
-                    if (Underline) { w.WriteStartElement("u"); w.WriteEndElement(); }
+                    w.WriteStartElement("font", OpenXmlNamespaces.Main);
+                    if (Bold) { w.WriteStartElement("b", OpenXmlNamespaces.Main); w.WriteEndElement(); }
+                    if (Italic) { w.WriteStartElement("i", OpenXmlNamespaces.Main); w.WriteEndElement(); }
+                    if (Strike) { w.WriteStartElement("strike", OpenXmlNamespaces.Main); w.WriteEndElement(); }
+                    if (FontColor != null) { w.WriteStartElement("color", OpenXmlNamespaces.Main); w.WriteAttributeString("rgb", FontColor); w.WriteEndElement(); }
+                    if (Underline) { w.WriteStartElement("u", OpenXmlNamespaces.Main); w.WriteEndElement(); }
                     w.WriteEndElement();
                 }
                 if (NumFmtCode != null)
                 {
-                    w.WriteStartElement("numFmt");
+                    w.WriteStartElement("numFmt", OpenXmlNamespaces.Main);
                     w.WriteAttributeString("numFmtId", NumFmtId.ToString(CultureInfo.InvariantCulture));
                     w.WriteAttributeString("formatCode", XmlTextUtil.Sanitize(NumFmtCode));
                     w.WriteEndElement();
@@ -981,9 +1018,9 @@ namespace SheetStream.Styles
                 if (FillColor != null)
                 {
                     // Unlike cellXfs fills, a differential solid fill carries its colour in bgColor.
-                    w.WriteStartElement("fill");
-                    w.WriteStartElement("patternFill");
-                    w.WriteStartElement("bgColor");
+                    w.WriteStartElement("fill", OpenXmlNamespaces.Main);
+                    w.WriteStartElement("patternFill", OpenXmlNamespaces.Main);
+                    w.WriteStartElement("bgColor", OpenXmlNamespaces.Main);
                     w.WriteAttributeString("rgb", FillColor);
                     w.WriteEndElement();
                     w.WriteEndElement();

@@ -30,6 +30,14 @@ package.Save();
 - Template rows below your last row are kept, so leave room for footers. `sheet.ReplacedTemplateRows` tells you how many template rows that held values were overwritten, so you can detect a footer that the data ran into.
 - Rows stream, so a template can receive a million rows with flat memory.
 
+## File types
+
+The copy is of the type its extension says: fill `report.xltx` into `report.xlsx` and you get an ordinary workbook. When the output is a stream there is no extension, so an Excel template (`.xltx`, `.xltm`) becomes an ordinary workbook with or without macros, as the template had. A template with macros cannot be written to `.xlsx` or `.xltx`; that throws an `ArgumentException`, so use `.xlsm`.
+
+The output stream must not be the stream the template is read from.
+
+Dates are written in the template's own date system, including the 1904 system some workbooks from Excel for Mac use.
+
 ## What stretches automatically
 
 When a template range starts in the header row or the first data row and ends before your last row, SheetStream extends it to cover the data:
@@ -47,7 +55,7 @@ Formulas such as `=SUM(Lines[Amount])` follow the table, and the workbook is set
 
 Column widths, frozen panes, sheet protection, merged cells, validation and formatting rules, charts and pictures belong to the template. Changing them on a template sheet throws `NotSupportedException` with a message pointing you back to Excel. New sheets cannot be added either; add them to the template.
 
-New cell styles are fine: `package.Workbook.Styles.Create(...)` appends to the template's style table without disturbing the existing styles.
+New cell styles are fine: `package.Workbook.Styles.Create(...)` appends to the template's style table without disturbing the existing styles. A style belongs to the workbook that created it, so create the styles for each copy you fill instead of keeping them in a static field; a style of another workbook is refused with an `ArgumentException`.
 
 The filled copy appears at the output path when `Save()` completes. Until then, and if the package is disposed without saving, nothing is written there.
 

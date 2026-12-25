@@ -9,9 +9,12 @@ namespace SheetStream
     /// </summary>
     public sealed class ColumnSettings
     {
-        internal ColumnSettings(int index)
+        private readonly StyleSheet _styles;
+
+        internal ColumnSettings(int index, StyleSheet styles)
         {
             Index = index;
+            _styles = styles;
         }
 
         /// <summary>1-based column index.</summary>
@@ -47,7 +50,9 @@ namespace SheetStream
         /// <summary>Applies a default style to the whole column (cells written with their own style keep theirs).</summary>
         public ColumnSettings SetStyle(CellStyle style)
         {
-            Style = style ?? throw new ArgumentNullException(nameof(style));
+            if (style == null) throw new ArgumentNullException(nameof(style));
+            _styles.RequireOwn(style, nameof(style));
+            Style = style;
             return this;
         }
 

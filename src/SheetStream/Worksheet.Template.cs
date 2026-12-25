@@ -137,7 +137,7 @@ namespace SheetStream
                         if (isWanted)
                         {
                             var s = TemplateSource.Int(r.GetAttribute("s")) ?? 0;
-                            return s == 0 ? Workbook.Styles.Default : new CellStyle(s);
+                            return s == 0 ? Workbook.Styles.Default : new CellStyle(Workbook.Styles, s);
                         }
                     }
                 }
