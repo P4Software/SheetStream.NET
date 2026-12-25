@@ -2,7 +2,7 @@
 
 All notable changes to SheetStream. Versions follow [Semantic Versioning](https://semver.org/).
 
-## 0.7.1 (unreleased)
+## 0.7.1 (2026-12-25)
 
 A reliability release. Most of these problems ended in a workbook Excel refuses to open while `Save()` reported success. Where the library cannot write what was asked, the call now throws and says what to do instead; code that never met the problem is not affected.
 
