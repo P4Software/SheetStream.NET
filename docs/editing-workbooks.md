@@ -30,9 +30,11 @@ Three ways to open:
 |---|---|
 | `ExcelPackage.Edit("in.xlsx", "out.xlsx")` | A new file; the input is never touched. The output appears when `Save()` completes |
 | `ExcelPackage.Edit("book.xlsx")` | The same file. The copy is built next to it as a temporary file and swapped in only when `Save()` succeeds |
-| `ExcelPackage.Edit(inputStream, outputStream)` | A stream, for workbooks your application keeps somewhere other than disk (blob storage, a database) |
+| `ExcelPackage.Edit(inputStream, outputStream)` | A different stream, for workbooks your application keeps somewhere other than disk (blob storage, a database). Passing the same stream twice throws an `ArgumentException` |
 
 In every form, nothing is committed without `Save()`. If your code throws half-way, or you forget the call, a file target is left exactly as it was and the temporary file is removed; the same holds when saving itself throws. A stream target cannot be undone, so one that was not saved holds an incomplete file: discard it.
+
+When you write to a new path, the extension decides the file type, so an `.xlsm` without macros can be saved as `.xlsx`. One that has macros cannot, and throws an `ArgumentException`. Editing in place or from stream to stream keeps the type.
 
 ## What happens on save
 
@@ -55,7 +57,7 @@ The whole workbook is re-written:
 | `sheet.Cells.Existing` | Every cell that exists, in row then column order |
 | `sheet.Cells.Dimension` | `(LastRow, LastColumn)` of the data, `(0, 0)` on an empty sheet |
 
-New styles come from `package.Workbook.Styles.Create(...)` as usual; they are appended after the file's own styles.
+New styles come from `package.Workbook.Styles.Create(...)` as usual; they are appended after the file's own styles. A style belongs to the workbook that created it; using it in another one throws an `ArgumentException`.
 
 Rows appended below the original last row extend a table whose last row was the data's last row (and its filter), the same stretching template mode does. Nothing else moves.
 

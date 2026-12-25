@@ -212,7 +212,7 @@ namespace SheetStream
             {
                 RawType = type,
                 RawAttributes = extra,
-                Style = styleIndex > 0 ? new CellStyle(styleIndex) : null,
+                Style = styleIndex > 0 ? new CellStyle(Workbook.Styles, styleIndex) : null,
             };
 
             string? v = null;

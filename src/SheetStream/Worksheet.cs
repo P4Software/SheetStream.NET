@@ -502,7 +502,7 @@ namespace SheetStream
         {
             if (!_columns.TryGetValue(index, out var settings))
             {
-                settings = new ColumnSettings(index);
+                settings = new ColumnSettings(index, Workbook.Styles);
                 _columns[index] = settings;
             }
             return settings;

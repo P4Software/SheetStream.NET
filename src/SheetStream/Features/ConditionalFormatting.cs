@@ -266,9 +266,10 @@ namespace SheetStream
             return this;
         }
 
-        private static void Require(DifferentialStyle style)
+        private void Require(DifferentialStyle style)
         {
             if (style == null) throw new ArgumentNullException(nameof(style), "Create one with workbook.Styles.CreateDifferential(...).");
+            _sheet.Workbook.Styles.RequireOwn(style, nameof(style));
         }
 
         private static void Start(XmlWriter w, string type, int priority, DifferentialStyle? style)

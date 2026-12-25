@@ -47,8 +47,10 @@ namespace SheetStream
             Encoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false),
             CloseOutput = true,
             Indent = false,
-            // Leave newlines inside cell text untouched; Excel shows them as line breaks.
-            NewLineHandling = NewLineHandling.None,
+            // Line feeds in element text stay as they are; Excel shows them as line breaks. In an attribute a raw line
+            // break or tab is read back as a space by every XML parser (a table column name would then differ from its
+            // header cell, which Excel repairs), so there it is written as a character reference.
+            NewLineHandling = NewLineHandling.Entitize,
             OmitXmlDeclaration = false,
         };
 
@@ -59,6 +61,7 @@ namespace SheetStream
         private bool _written;   // The archive is complete. For a package that writes to a path it may still sit in its temporary file.
         private bool _saved;     // The workbook is where the caller asked for it.
         private bool _failed;
+        private Exception? _failure; // What failed, when it is known. Repeated by every later refusal.
         private bool _disposed;
 
         // Parts beyond the fixed set (tables, drawings, charts, comments) and extension defaults (png, vml...).
@@ -143,7 +146,29 @@ namespace SheetStream
         }
 
         /// <summary>
-        /// Like <see cref="CreateBytes"/>, but the builder can await between sheets (a query per sheet, say).
+        /// Catches an asynchronous builder passed to the synchronous method, <c>CreateBytes(async wb => ...)</c>. Without this
+        /// overload it compiled as <c>async void</c>: the workbook was returned empty, and the rest of the builder then
+        /// failed on another thread and ended the process.
+        /// </summary>
+        /// <exception cref="InvalidOperationException">The builder had not finished when it returned. Use <see cref="CreateBytesAsync"/>.</exception>
+        [Obsolete("The builder is asynchronous. Use await ExcelPackage.CreateBytesAsync(...) instead.")]
+        public static byte[] CreateBytes(Func<Workbook, System.Threading.Tasks.Task> build, PackageOptions? options = null)
+        {
+            if (build == null) throw new ArgumentNullException(nameof(build));
+            return CreateBytes(
+                (Workbook wb) =>
+                {
+                    var task = build(wb);
+                    if (task == null) return;
+                    if (!task.IsCompleted)
+                        throw new InvalidOperationException("The builder passed to CreateBytes is asynchronous and had not finished when it returned, so the workbook would be incomplete. Use await ExcelPackage.CreateBytesAsync(...) instead.");
+                    task.GetAwaiter().GetResult(); // Finished: this only rethrows its exception, if it has one.
+                },
+                options);
+        }
+
+        /// <summary>
+        /// Like <see cref="CreateBytes(Action{Workbook}, PackageOptions?)"/>, but the builder can await between sheets (a query per sheet, say).
         /// The workbook itself is still written synchronously into memory, so there is no I/O to await after
         /// the builder returns; this exists so callers need not run every query first and build afterwards.
         /// </summary>
@@ -194,18 +219,17 @@ namespace SheetStream
         {
             if (_saved) return;
             if (_disposed) throw new ObjectDisposedException(nameof(ExcelPackage));
-            if (_failed)
-                throw new InvalidOperationException("This package cannot be saved, because an earlier step failed: the source workbook could not be read, or a previous save did not complete. The exception thrown then says why. Nothing was written to the target.");
+            ThrowIfFailed("This package cannot be saved");
             if (!_written)
             {
                 try
                 {
                     SaveCore();
                 }
-                catch
+                catch (Exception ex)
                 {
                     // The archive is now in an unknown state; a second attempt could only write a broken file.
-                    _failed = true;
+                    MarkFailed(ex);
                     throw;
                 }
             }
@@ -216,11 +240,28 @@ namespace SheetStream
         }
 
         /// <summary>
-        /// Marks the package as unsaveable after a failure while it was reading its source workbook (a damaged
-        /// template part, a sheet that could not be loaded for editing). The output already holds part of a
-        /// sheet at that point, so a later <see cref="Save"/> is refused instead of writing a broken workbook.
+        /// Marks the package as unsaveable after a failure that left the output incomplete: a source workbook that
+        /// could not be read (a damaged template part, a sheet that could not be loaded for editing), or a sheet
+        /// that could not be finished. A later <see cref="Save"/> is then refused instead of writing a broken workbook.
         /// </summary>
         internal void MarkFailed() => _failed = true;
+
+        /// <summary>Like <see cref="MarkFailed()"/>, remembering the first failure so later refusals can say what it was.</summary>
+        internal void MarkFailed(Exception cause)
+        {
+            _failure ??= cause;
+            _failed = true;
+        }
+
+        /// <summary>Throws when an earlier failure left the package unusable. <paramref name="refusal"/> says what is refused.</summary>
+        internal void ThrowIfFailed(string refusal)
+        {
+            if (!_failed) return;
+            var reason = _failure == null
+                ? "the source workbook could not be read, or a sheet could not be written. The exception thrown then says why."
+                : _failure.Message;
+            throw new InvalidOperationException($"{refusal}, because an earlier step failed: {reason} Nothing was written to the target. Start again with a new package.", _failure);
+        }
 
         private void SaveCore()
         {
