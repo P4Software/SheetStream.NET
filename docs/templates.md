@@ -27,6 +27,7 @@ package.Save();
 
 - Template rows above your first row are kept: titles, logos, the header row.
 - Each row you write replaces the template row with the same number. A formatted but empty row (the usual "first data row") is simply replaced.
+- If you write the header row of a table yourself, write a text for every column. A different text renames the column, also in the formulas that use it. Formulas above the header row have already been written by then, so if one of them uses the old name an `InvalidOperationException` is thrown; keep the header, or change it with [`Worksheets.Edit`](editing-workbooks.md#tables-changing-a-header-renames-the-column).
 - Template rows below your last row are kept, so leave room for footers. `sheet.ReplacedTemplateRows` tells you how many template rows that held values were overwritten, so you can detect a footer that the data ran into.
 - Rows stream, so a template can receive a million rows with flat memory.
 

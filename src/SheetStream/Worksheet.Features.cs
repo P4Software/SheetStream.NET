@@ -116,14 +116,38 @@ namespace SheetStream
             return this;
         }
 
-        /// <summary>True when RowWriter must report cell text for this row (AutoFit or a pending table header).</summary>
-        internal bool ShouldObserveRow(int row)
+        /// <summary>True when the row is the header row of a table, on a new sheet or in the workbook being filled or edited.</summary>
+        internal bool IsTableHeaderRow(int row)
         {
-            if (_autoFit) return true;
             foreach (var t in _tables)
-                if (t.Range.FromRow == row && t.NeedsHeaderCapture) return true;
+                if (t.Range.FromRow == row) return true;
+            if (_templateTables != null)
+                foreach (var t in _templateTables)
+                    if (t.Range.FromRow == row) return true;
             return false;
         }
+
+        /// <summary>
+        /// True when the cell is the header of a table column. Excel requires those cells to hold the column's name as text.
+        /// <paramref name="name"/> is the name when it was given to <c>AddTable</c>, otherwise null.
+        /// </summary>
+        internal bool IsTableHeaderCell(int row, int column, out string? name)
+        {
+            name = null;
+            foreach (var t in _tables)
+                if (t.Range.FromRow == row && column >= t.Range.FromColumn && column <= t.Range.ToColumn)
+                {
+                    name = t.NameAt(column);
+                    return true;
+                }
+            if (_templateTables != null)
+                foreach (var t in _templateTables)
+                    if (t.Range.FromRow == row && column >= t.Range.FromColumn && column <= t.Range.ToColumn) return true;
+            return false;
+        }
+
+        /// <summary>True when RowWriter must report cell text for this row (AutoFit or a table's header row).</summary>
+        internal bool ShouldObserveRow(int row) => _autoFit || IsTableHeaderRow(row);
 
         /// <summary>Receives the displayed text of a cell written on an observed row.</summary>
         internal void Observe(int row, int column, string text, int styleId)
@@ -143,6 +167,9 @@ namespace SheetStream
             }
             foreach (var t in _tables)
                 if (t.Range.FromRow == row) t.CaptureHeader(column, text);
+            if (_templateTables != null)
+                foreach (var t in _templateTables)
+                    if (t.Range.FromRow == row) t.HeaderWritten(column, text);
         }
 
         /// <summary>
@@ -284,6 +311,12 @@ namespace SheetStream
         /// Turns an A1 range (header row included) into an Excel table. Add it before writing the header row so
         /// the header texts can be captured, or pass <paramref name="columnNames"/>.
         /// </summary>
+        /// <param name="name">Name of the table, as formulas use it.</param>
+        /// <param name="range">A1 range with the header row first.</param>
+        /// <param name="columnNames">
+        /// The texts of the header row, left to right. They must be what the header cells hold, or Excel cannot open the
+        /// workbook. This is checked for a header row written after the table was added; an earlier row has left already.
+        /// </param>
         /// <example>
         /// <code>
         /// var table = sheet.AddTable("Sales", "A1:C101");
@@ -298,10 +331,13 @@ namespace SheetStream
             if (r.RowCount < 2) throw new ArgumentException($"Table range {range} needs a header row and at least one data row.", nameof(range));
             foreach (var t in _tables)
                 if (t.Range.Overlaps(r)) throw new ArgumentException($"Table '{name}' overlaps table '{t.Name}' ({t.Range}).", nameof(range));
+            if (_merges.FindOverlap(r) is RangeReference merge)
+                throw new ArgumentException($"Table '{name}' ({r}) overlaps the merged range {merge} on sheet '{Name}', and Excel does not allow merged cells in a table.", nameof(range));
             if (columnNames == null && (_headerCaptureImpossible(r.FromRow)))
                 throw new InvalidOperationException($"Row {r.FromRow} has already been written, so the header texts of table '{name}' can no longer be captured. Add the table before writing its header row, or pass columnNames.");
             Workbook.ReserveTableName(name);
             var table = new ExcelTable(this, ++Workbook.TableCount, name, r, columnNames);
+            table.HeaderStillToCome = !_headerCaptureImpossible(r.FromRow);
             _tables.Add(table);
             _row.RefreshObservation(); // The header row may already be open with no cells yet.
             return table;

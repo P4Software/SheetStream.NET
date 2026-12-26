@@ -121,14 +121,19 @@ namespace SheetStream
 
             var written = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var tableBands = new Dictionary<string, (int First, int Last)>(StringComparer.OrdinalIgnoreCase);
+            var renamedTables = new Dictionary<string, TemplateTable>(StringComparer.OrdinalIgnoreCase);
+            var columns = Workbook.TemplateColumns!;
             using (var archive = template.OpenArchive())
             {
                 foreach (var sheet in Workbook.Worksheets)
                 {
                     written.Add(sheet.TemplatePart!);
                     if (sheet.WrittenBand is (int, int) band)
-                        foreach (var rel in template.ReadRelationships(archive, sheet.TemplatePart!))
-                            if (rel.Type.EndsWith("/table", StringComparison.Ordinal)) tableBands[rel.Target] = band;
+                        foreach (var rel in template.ReadRelationships(archive, sheet.TemplatePart!, "/table"))
+                            tableBands[rel.Target] = band;
+                    if (sheet.TemplateTables != null)
+                        foreach (var table in sheet.TemplateTables)
+                            if (table.Changed) renamedTables[table.Part] = table;
                 }
 
                 if (template.SharedStringsPart != null)
@@ -146,7 +151,7 @@ namespace SheetStream
 
                 using (var r = template.OpenRequiredXml(archive, template.WorkbookPart))
                 using (var w = OpenPart(template.WorkbookPart))
-                    WriteTemplateWorkbook(r, w);
+                    WriteTemplateWorkbook(r, w, formula => columns.Follow(formula, "(defined name)"));
                 written.Add(template.WorkbookPart);
 
                 // The calculation chain lists formula cells in evaluation order; after filling it is stale, and a
@@ -165,14 +170,39 @@ namespace SheetStream
                 written.Add("[Content_Types].xml");
                 if (template.CalcChainPart != null) written.Add(template.CalcChainPart);
 
-                foreach (var pair in tableBands)
+                var tableParts = new HashSet<string>(tableBands.Keys, StringComparer.OrdinalIgnoreCase);
+                tableParts.UnionWith(renamedTables.Keys);
+                if (columns.HasRenames)
                 {
-                    using (var r = template.OpenXml(archive, pair.Key))
+                    // Sheets that were not opened, and the tables of every sheet, may hold formulas that use a renamed column.
+                    foreach (var (sheetName, part) in template.Sheets)
+                    {
+                        foreach (var rel in template.ReadRelationships(archive, part, "/table"))
+                            if (!tableParts.Contains(rel.Target) && UsesRenamedColumn(template, archive, rel.Target, columns))
+                                tableParts.Add(rel.Target);
+                        if (written.Contains(part) || !UsesRenamedColumn(template, archive, part, columns)) continue;
+                        using (var r = template.OpenRequiredXml(archive, part))
+                        using (var w = OpenPart(part))
+                        {
+                            w.WriteStartDocument(true);
+                            XmlCopy.MoveToRoot(r);
+                            XmlCopy.CopySubtree(r, w, formula: formula => columns.Follow(formula, sheetName));
+                            w.WriteEndDocument();
+                        }
+                        written.Add(part);
+                    }
+                }
+
+                foreach (var part in tableParts)
+                {
+                    using (var r = template.OpenXml(archive, part))
                     {
                         if (r == null) continue;
-                        using (var w = OpenPart(pair.Key)) CopyTable(r, w, pair.Value);
+                        renamedTables.TryGetValue(part, out var renamed);
+                        using (var w = OpenPart(part))
+                            CopyTable(r, w, tableBands.TryGetValue(part, out var band) ? band : ((int, int)?)null, renamed, formula => columns.Follow(formula, "(table)"));
                     }
-                    written.Add(pair.Key);
+                    written.Add(part);
                 }
 
                 // Everything else is copied as it is. The names come from a file this library did not write,
@@ -228,7 +258,7 @@ namespace SheetStream
         /// Copies <c>workbook.xml</c>, setting <c>fullCalcOnLoad</c> so template formulas that read the new rows
         /// (totals, lookups) show correct values the moment the file opens.
         /// </summary>
-        private static void WriteTemplateWorkbook(XmlReader r, XmlWriter w)
+        private static void WriteTemplateWorkbook(XmlReader r, XmlWriter w, Func<string, string> formula)
         {
             // Elements that follow calcPr in CT_Workbook; a missing calcPr is inserted before the first of them.
             var afterCalc = new HashSet<string> { "oleSize", "customWorkbookViews", "pivotCaches", "smartTagPr", "smartTagTypes", "webPublishing", "fileRecoveryPr", "webPublishObjects", "extLst" };
@@ -261,7 +291,7 @@ namespace SheetStream
                     WriteCalcPr(w);
                     wroteCalc = true;
                 }
-                XmlCopy.CopySubtree(r, w);
+                XmlCopy.CopySubtree(r, w, formula: formula);
             }
             if (!wroteCalc) WriteCalcPr(w);
             w.WriteEndElement();
@@ -295,17 +325,38 @@ namespace SheetStream
             w.WriteEndDocument();
         }
 
-        /// <summary>Copies a table part, stretching its range and filter over the rows written below its header.</summary>
-        private static void CopyTable(XmlReader r, XmlWriter w, (int First, int Last) band)
+        /// <summary>True when a formula in the part uses a table column that got another name.</summary>
+        private static bool UsesRenamedColumn(TemplateSource template, ZipArchive archive, string part, TableColumnUses columns)
+        {
+            using (var r = template.OpenXml(archive, part))
+            {
+                var inFormula = false;
+                while (r != null && r.Read())
+                {
+                    if (r.NodeType == XmlNodeType.Element) inFormula = !r.IsEmptyElement && XmlCopy.HoldsFormula(r.LocalName);
+                    else if (r.NodeType == XmlNodeType.EndElement) inFormula = false;
+                    else if (inFormula && r.NodeType == XmlNodeType.Text && !ReferenceEquals(columns.Follow(r.Value, part), r.Value)) return true;
+                }
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// Copies a table part, stretching its range and filter over the rows written below its header and giving the
+        /// columns the names their header cells have now.
+        /// </summary>
+        private static void CopyTable(XmlReader r, XmlWriter w, (int First, int Last)? rows, TemplateTable? renamed, Func<string, string> formula)
         {
             w.WriteStartDocument(true);
             XmlCopy.MoveToRoot(r);
             // A totals row sits at the table's bottom; stretching would run the data over it, so leave such tables alone.
             var hasTotals = (TemplateSource.Int(r.GetAttribute("totalsRowCount")) ?? 0) > 0;
-            XmlCopy.CopySubtree(r, w, hasTotals ? null : (element, attribute, value) =>
-                element == "table" && attribute == "ref" ? Worksheet.ExtendTemplateRange("table", "ref", value, band)
-                : element == "autoFilter" && attribute == "ref" ? Worksheet.ExtendTemplateRange("autoFilter", "ref", value, band)
-                : value);
+            var stretch = rows != null && !hasTotals;
+            var column = 0;
+            XmlCopy.CopySubtree(r, w, (element, attribute, value) =>
+                stretch && attribute == "ref" && (element == "table" || element == "autoFilter") ? Worksheet.ExtendTemplateRange(element, "ref", value, rows!.Value)
+                : renamed != null && element == "tableColumn" && attribute == "name" ? XmlTextUtil.Sanitize(renamed.NameOf(column++))
+                : value, formula: formula);
             w.WriteEndDocument();
         }
     }

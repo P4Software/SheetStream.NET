@@ -126,7 +126,7 @@ foreach (var row in reader.ReadRows("Orders"))
 | `wb.SaveAs("file.xlsx")` | `ExcelPackage.Create("file.xlsx")` … `package.Save()` |
 | `wb.Worksheets.Add("Name")` | `package.Workbook.Worksheets.Add("Name")` |
 | `ws.Cell(r, c).Value = v` | `sheet.Row(r).WriteCell(v)` in order, or `sheet.Cells[r, c].Value = v` |
-| `ws.Cell(r, c).FormulaA1 = "SUM(A1:A9)"` | `row.WriteFormula("SUM(A1:A9)")` |
+| `ws.Cell(r, c).FormulaA1 = "SUM(A1:A9)"` | `row.WriteFormula("SUM(A1:A9)")`; English form, a `;` between arguments throws |
 | `cell.Style.Font.Bold = true` | `var bold = Styles.Create(o => o.Font.Bold = true);` then `WriteCell(v, bold)` |
 | `cell.Style.Fill.BackgroundColor = XLColor.Cyan` | `Styles.Create(o => o.Fill.BackgroundColor = "#00FFFF")` |
 | `cell.Style.Font.FontColor = XLColor.DarkBlue` | `Styles.Create(o => o.Font.Color = "#00008B")` |
@@ -137,7 +137,7 @@ foreach (var row in reader.ReadRows("Orders"))
 | `ws.Columns().AdjustToContents()` at the end | `sheet.AutoFitColumns()` **before the first row** |
 | `ws.Column(2).Width = 20` | `sheet.Column(2).SetWidth(20)` before the first row |
 | `ws.SheetView.FreezeRows(1)` | `sheet.FreezePanes(rows: 1)` before the first row |
-| `ws.Range("A1:D1").Merge()` | `sheet.MergeCells("A1:D1")` |
+| `ws.Range("A1:D1").Merge()` | `sheet.MergeCells("A1:D1")`; overlapping merges throw |
 | `ws.RangeUsed().SetAutoFilter()` | `sheet.AutoFilter(1, 1, 4)` |
 | `ws.Cell("A5").DataValidation.List(range)` | `sheet.AddDataValidation("A5").List("Yes", "No")` |
 | `cell.Hyperlink = new XLHyperlink(url, tooltip)` | `row.WriteHyperlink(text, url)` |

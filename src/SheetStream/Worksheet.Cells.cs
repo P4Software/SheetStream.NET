@@ -159,6 +159,7 @@ namespace SheetStream
         private void FlushBuffer()
         {
             if (_buffer == null) return;
+            if (_editMode) PrepareEditedHeaders();
             foreach (var rowPair in _buffer)
             {
                 List<RawAttribute>? rowAttributes = null;
@@ -170,6 +171,7 @@ namespace SheetStream
                     var cell = cellPair.Value;
                     if (cell.RawInner != null)
                     {
+                        if (cell.Formula != null) FollowRenamedColumns(cell);
                         writer.WriteRawCell(cell.RawType, cell.RawAttributes, cell.RawInner, cell.Style);
                         RecordLoadedCell(rowPair.Key, cellPair.Key, cell);
                     }
@@ -319,6 +321,7 @@ namespace SheetStream
             get => _sheet.GetBufferedCell(Row, Column, false)?.Formula;
             set
             {
+                if (value != null) FormulaText.EnsureCommaSeparators(value, nameof(value));
                 var c = _sheet.GetBufferedCellForContentChange(Row, Column);
                 c.Formula = value;
                 c.Value = null;

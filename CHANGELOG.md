@@ -2,6 +2,22 @@
 
 All notable changes to SheetStream. Versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.7.2 (unreleased)
+
+The cases in which 0.7.1 still wrote a workbook Excel refuses to open while `Save()` reported success. Where the library now throws, the file could not be opened in Excel before; other programs may have read it.
+
+### Fixed
+
+- **Overlapping merges are refused.** `MergeCells` throws `ArgumentException` naming both ranges when a range shares a cell with an earlier merge. Merging the same range twice does nothing the second time. A merge that touches a table is refused too, whichever of the two comes first.
+- **Formulas with `;` between arguments are refused.** A file stores formulas in English form (`SUM(A1,B1)`), also when the user's Excel shows `SUMA(A1;B1)`. `WriteFormula`, `Cells[...].Formula`, conditional formats, validation and defined names throw `ArgumentException` and say so. A semicolon inside text, a sheet or column name or an array constant (`{1;2}`) is fine.
+- **Table headers that are not text are written as text.** A number, date or boolean in the header row of a table is stored as the text it shows (`2026`, `Mar 2026`, `TRUE`), with its style, as Excel does when a range becomes a table. Dates without a format of their own become `2026-03-09`. Month and day names are English.
+- **Table headers must match the column names.** When `columnNames` is passed to `AddTable` before the header row is written, `Save()` throws `InvalidOperationException` if a header cell is missing or holds another text. A header of more than 255 characters is refused, and so is a formula in a header cell unless its result is given as text.
+- **Editing the header cell of a table renames its column.** In `Edit`, and when a filled template's header row is rewritten, the table's column names now follow the cells. Formulas that use the column (`Sales[Qty]`) get the new name throughout the workbook: on every sheet, in defined names, calculated columns and totals, as in Excel. One order matters: a sheet that was already written cannot be changed, so open the table's sheet before sheets whose formulas use it. Otherwise `Save()`, or opening the next sheet, throws `InvalidOperationException` and says which sheet it is. An empty or repeated header is refused.
+
+### Changed
+
+- **A sheet with a very large relationships part can be filled as a template.** Only its tables are looked up, so the part no longer counts against `MaxLoadedPartBytes`.
+
 ## 0.7.1 (2026-12-25)
 
 A reliability release. Most of these problems ended in a workbook Excel refuses to open while `Save()` reported success. Where the library cannot write what was asked, the call now throws and says what to do instead; code that never met the problem is not affected.

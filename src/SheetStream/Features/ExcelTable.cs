@@ -13,7 +13,8 @@ namespace SheetStream
     /// <remarks>
     /// Excel requires each table column name to equal the text of its header cell. SheetStream captures that
     /// text while the header row is written, so add the table before writing its header row, or pass the
-    /// column names explicitly.
+    /// column names explicitly. Header cells are always text: a number, date or boolean written in the header row is
+    /// stored as the text it shows, which is what Excel does when a range becomes a table.
     /// </remarks>
     public sealed class ExcelTable
     {
@@ -62,15 +63,8 @@ namespace SheetStream
         /// <summary>Show the filter drop-downs in the header. Default true.</summary>
         public bool ShowFilterButtons { get; set; } = true;
 
-        /// <summary>True while header text still has to be captured from the row being written.</summary>
-        internal bool NeedsHeaderCapture
-        {
-            get
-            {
-                foreach (var n in _columnNames) if (n == null) return true;
-                return false;
-            }
-        }
+        /// <summary>The name of the column at a sheet column of the table, or null while it is not known.</summary>
+        internal string? NameAt(int column) => _columnNames[column - Range.FromColumn];
 
         /// <summary>
         /// The column names once every header is known (given explicitly or captured from the header row), or
@@ -90,11 +84,26 @@ namespace SheetStream
             }
         }
 
+        // What the header cells hold, as far as it was seen, to compare with names given to AddTable.
+        private string?[]? _headerCells;
+
+        /// <summary>True when the header row was still to be written when the table was added, so every header cell must have been seen.</summary>
+        internal bool HeaderStillToCome { get; set; }
+
+        /// <summary>Excel cannot open a workbook with a longer column name.</summary>
+        internal static void EnsureColumnNameFits(string table, string name, string cell)
+        {
+            if (name.Length > 255)
+                throw new InvalidOperationException($"The header in {cell} is the name of a column of table '{table}' and has {name.Length} characters. Excel allows 255.");
+        }
+
         /// <summary>Records the text written into a header cell of this table.</summary>
         internal void CaptureHeader(int column, string text)
         {
             var i = column - Range.FromColumn;
-            if (i >= 0 && i < _columnNames.Length && _columnNames[i] == null) _columnNames[i] = text;
+            if (i < 0 || i >= _columnNames.Length) return;
+            (_headerCells ??= new string?[_columnNames.Length])[i] = text;
+            if (_columnNames[i] == null) _columnNames[i] = text;
         }
 
         /// <summary>Writes <c>xl/tables/tableN.xml</c>. CT_Table order: autoFilter, tableColumns, tableStyleInfo.</summary>
@@ -107,6 +116,10 @@ namespace SheetStream
                 var cell = CellReference.ToA1(Range.FromRow, Range.FromColumn + i);
                 if (string.IsNullOrEmpty(n))
                     throw new InvalidOperationException($"Table '{Name}' has no header text for column {cell}. Write a header cell there (after adding the table) or pass column names to AddTable.");
+                var written = _headerCells?[i];
+                if (written == null ? HeaderStillToCome : !string.Equals(written, n, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException($"Column '{n}' of table '{Name}' has {(written == null ? "no text" : $"the text '{written}'")} in its header cell {cell}. Excel cannot open a workbook unless the cell holds the column's name. Write that name in the header row, or do not pass columnNames, so that the names are taken from the cells.");
+                EnsureColumnNameFits(Name, n!, cell);
                 if (!seen.Add(n!))
                     throw new InvalidOperationException($"Table '{Name}' has two columns named '{n}'. Excel requires unique header names.");
             }

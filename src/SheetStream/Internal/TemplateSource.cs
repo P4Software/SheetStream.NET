@@ -225,13 +225,17 @@ namespace SheetStream.Internal
             => OpenXml(archive, part, held)
                ?? throw new InvalidDataException($"The workbook refers to a part '{part}' that is not in the file. The file is damaged.");
 
-        /// <summary>Relationships of a part: id, type and target resolved to a package path.</summary>
-        public List<(string Id, string Type, string Target)> ReadRelationships(ZipArchive archive, string sourcePart)
+        /// <summary>
+        /// Relationships of a part: id, type and target resolved to a package path. With <paramref name="kind"/> (the end
+        /// of the type, such as "/table") only those of that kind.
+        /// </summary>
+        public List<(string Id, string Type, string Target)> ReadRelationships(ZipArchive archive, string sourcePart, string? kind = null)
         {
             var folder = sourcePart.Contains("/") ? sourcePart.Substring(0, sourcePart.LastIndexOf('/') + 1) : "";
             var relsPart = folder + "_rels/" + sourcePart.Substring(folder.Length) + ".rels";
             var list = new List<(string, string, string)>();
-            using (var r = OpenXml(archive, relsPart, held: true))
+            // One kind out of many (a sheet can have a link per cell) is little to keep, however long the part is.
+            using (var r = OpenXml(archive, relsPart, held: kind == null))
             {
                 if (r == null) return list;
                 while (r.Read())
@@ -240,6 +244,7 @@ namespace SheetStream.Internal
                     if (r.GetAttribute("TargetMode") == "External") continue;
                     var id = r.GetAttribute("Id") ?? "";
                     var type = r.GetAttribute("Type") ?? "";
+                    if (kind != null && !type.EndsWith(kind, StringComparison.Ordinal)) continue;
                     var target = Resolve(folder, r.GetAttribute("Target") ?? "");
                     Budget.Charge(2L * (id.Length + type.Length + target.Length) + 128);
                     list.Add((id, type, target));

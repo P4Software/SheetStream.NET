@@ -63,9 +63,31 @@ namespace SheetStream
             _templateArchive = null;
         }
 
-        internal void AttachTemplate(TemplateSource source, string part)
+        // The sheet's tables, or null when it has none. Their column names follow what is written into the header rows.
+        private List<TemplateTable>? _templateTables;
+        private int _templateHeadersDone; // Last row whose table headers are settled.
+
+        internal IReadOnlyList<TemplateTable>? TemplateTables => _templateTables;
+
+        /// <summary>
+        /// After the caller's row: when it replaced the header row of a table, settles the column names. An edited sheet
+        /// does this before its first row is written (see <see cref="PrepareEditedHeaders"/>).
+        /// </summary>
+        private void CompleteTemplateHeaders()
+        {
+            if (_templateTables == null || _editMode || CurrentRow == 0 || CurrentRow == _templateHeadersDone) return;
+            _templateHeadersDone = CurrentRow;
+            foreach (var table in _templateTables)
+                if (table.Range.FromRow == CurrentRow) table.Complete(Workbook.TemplateColumns!, Name, _ => true);
+        }
+
+        // A formula of the template on its way to the output: columns that got a new name are renamed in it.
+        private string FollowTemplateFormula(string formula) => Workbook.TemplateColumns!.Follow(formula, Name);
+
+        internal void AttachTemplate(TemplateSource source, string part, List<TemplateTable>? tables)
         {
             _templateSource = source;
+            _templateTables = tables;
             TemplatePart = part;
             _templateArchive = source.OpenArchive();
             _templateReader = source.OpenXml(_templateArchive, part)
@@ -245,7 +267,7 @@ namespace SheetStream
                 {
                     // Copied as XML without looking at its cells, so formulas must not treat it as known.
                     RecordUnknownRow(_templateRowAhead.Value);
-                    XmlCopy.CopySubtree(r, _part);
+                    XmlCopy.CopySubtree(r, _part, formula: FollowTemplateFormula);
                 }
                 else if (SkipTemplateRow(r)) ReplacedTemplateRows++;
                 ParkOnNextTemplateRow();
@@ -289,7 +311,7 @@ namespace SheetStream
             while (_templateRowAhead.HasValue)
             {
                 _templateLastRow = _templateRowAhead.Value;
-                if (_templateRowAhead.Value > CurrentRow) XmlCopy.CopySubtree(r, _part);
+                if (_templateRowAhead.Value > CurrentRow) XmlCopy.CopySubtree(r, _part, formula: FollowTemplateFormula);
                 else r.Skip(); // Unreachable in practice: rows at or above CurrentRow were merged already.
                 ParkOnNextTemplateRow();
             }
@@ -299,7 +321,7 @@ namespace SheetStream
             XmlCopy.AttributeRewriter? extend = band == null ? null : (element, attribute, value) => ExtendTemplateRange(element, attribute, value, band.Value);
             while (!r.EOF && !(r.NodeType == XmlNodeType.EndElement && r.Depth == 0))
             {
-                if (r.NodeType == XmlNodeType.Element) XmlCopy.CopySubtree(r, _part, extend);
+                if (r.NodeType == XmlNodeType.Element) XmlCopy.CopySubtree(r, _part, extend, formula: FollowTemplateFormula);
                 else { XmlCopy.CopyNode(r, _part); r.Read(); }
             }
             _part.WriteEndElement(); // worksheet

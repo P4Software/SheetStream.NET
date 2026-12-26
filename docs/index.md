@@ -45,7 +45,16 @@ Create each style once per workbook with `workbook.Styles.Create(...)` and pass 
 - **At most 64,000 different cell styles and 206 custom number formats** per workbook, counting those of a template. Excel cannot open a workbook with many more, so creating the next one throws an `InvalidOperationException`. For colours that follow the value, use a conditional format instead of one style per value.
 - **Conditional formats take a differential style**, from `workbook.Styles.CreateDifferential(...)`, which belongs to its workbook in the same way.
 
+## Tables and merged cells
+
+`sheet.AddTable("Sales", "A1:C101")` makes a table of a range whose first row is the header. Excel is strict about both features, so SheetStream refuses what Excel could not open:
+
+- **The header cells are the column names.** Add the table before writing the header row and the names are taken from it. Numbers, dates and booleans in the header become the text they show. Names must be different from each other and at most 255 characters. If you pass `columnNames` as well, the header row must hold the same texts.
+- **Merged ranges cannot overlap** each other or a table; `MergeCells` and `AddTable` throw an `ArgumentException`.
+
 ## Formulas and cached results
+
+Write formulas in English form whatever the language of Excel: `SUM(A1,B1*1.21)`, with English function names, `,` between arguments and `.` in decimal numbers. Excel shows them in each user's own form. A formula with `;` between arguments throws an `ArgumentException`. SheetStream does not check the rest of the formula: a decimal comma or a missing parenthesis still gives a file Excel cannot open.
 
 `row.WriteFormula("SUM(C2:C101)")` writes the formula and asks Excel to calculate on open. Viewers that do not calculate (file previews, Quick Look, many mobile and web viewers, `ExcelReader`) show such a cell blank unless the file also carries the result. Turn on `sheet.CacheFormulaResults()` before the first row and SheetStream computes the result itself when the formula is simple enough: numbers, references to cells already written on the same sheet, ranges, `+ - * /`, `%`, parentheses and `SUM`, `AVERAGE`, `COUNT`, `COUNTA`, `MIN`, `MAX`, `ROUND`, `ABS`. Anything else (other functions, other sheets, rows not yet written, a division by zero, a formula nested more than 64 levels deep) is written exactly as before, without a value; a wrong value is never written. The sheet keeps about 8 bytes per numeric cell to do this, which is why it is opt-in. When you already know the result, `WriteFormula(formula, cachedValue)` stores it directly.
 
