@@ -55,6 +55,16 @@ namespace SheetStream.Internal
             }
         }
 
+        /// <summary>The characters of a string or a rich-text value, without its formatting.</summary>
+        public static string PlainText(object value)
+        {
+            if (value is RichText run) return run.Text;
+            if (!(value is RichText[] runs)) return (string)value;
+            var sb = new System.Text.StringBuilder();
+            foreach (var part in runs) sb.Append(part?.Text);
+            return sb.ToString();
+        }
+
         /// <summary>The characters of all the runs of a rich-text cell together (a null run counts nothing: the caller rejects it).</summary>
         public static long Length(RichText[] runs)
         {

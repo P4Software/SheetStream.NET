@@ -58,10 +58,14 @@ namespace SheetStream
                 ? StringStorage.Inline
                 : Package.Options.StringStorage;
 
+        /// <summary>The table columns that formulas use, in a workbook being filled or edited; null in a new one.</summary>
+        internal TableColumnUses? TemplateColumns { get; private set; }
+
         /// <summary>Puts the workbook in template mode: styles and shared strings continue the template's numbering.</summary>
         internal void AttachTemplate(TemplateSource template)
         {
             Template = template;
+            TemplateColumns = new TableColumnUses(template.Budget);
             template.ReadFailed = Package.MarkFailed;
             SharedStrings.AttachTemplate(template.SharedStringCount, template.PlainSharedStrings);
             using (var archive = template.OpenArchive())

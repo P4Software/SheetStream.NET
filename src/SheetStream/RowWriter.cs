@@ -89,6 +89,7 @@ namespace SheetStream
         // True when the sheet wants each cell's display text (AutoFit, or a table header being captured).
         // Computed once per row so the common path pays a single bool test per cell.
         private bool _observe;
+        private bool _tableHeaderRow;   // The row holds the header cells of a table, which must be text.
 
         // True when a cell of this row needs nothing but its own bytes: no row style, no address on every cell, no display text
         // wanted, no cached result to record. The common text cell tests this one flag instead of four.
@@ -152,6 +153,7 @@ namespace SheetStream
         {
             if (!IsOpen) return;
             _observe = _sheet.ShouldObserveRow(RowIndex);
+            _tableHeaderRow = _sheet.IsTableHeaderRow(RowIndex);
             _plainRow = _rowStyle == null && !_alwaysWriteReference && !_observe && !_cache;
         }
 
@@ -176,6 +178,7 @@ namespace SheetStream
             _rowStyle = style != null && !style.IsDefault ? style : null;
             _rowDateStyle = _rowDateTimeStyle = _rowDurationStyle = null;
             _observe = _sheet.ShouldObserveRow(rowIndex);
+            _tableHeaderRow = _observe && _sheet.IsTableHeaderRow(rowIndex);
             _cache = _sheet.IsCachingFormulaResults;
             _plainRow = _rowStyle == null && !_alwaysWriteReference && !_observe && !_cache;
             _rowDigitsLength = Utf8Numbers.Format(rowIndex, _rowDigits, 0);
@@ -842,6 +845,7 @@ namespace SheetStream
         {
             EnsureOpen();
             if (double.IsNaN(value) || double.IsInfinity(value)) return WriteError("#NUM!", style);
+            if (_tableHeaderRow && _sheet.IsTableHeaderCell(RowIndex, NextColumn, out var header)) return WriteCell(header ?? HeaderText(value, style), style);
             BeginCellRaw(style, null);
             AppendFixed(ValueOpen);
             AppendNumber(value);
@@ -858,6 +862,7 @@ namespace SheetStream
         public RowWriter WriteCell(int value, CellStyle? style = null)
         {
             EnsureOpen();
+            if (_tableHeaderRow && _sheet.IsTableHeaderCell(RowIndex, NextColumn, out var header)) return WriteCell(header ?? HeaderText(value, style), style);
             BeginCellRaw(style, null);
             AppendFixed(ValueOpen);
             AppendInteger(value);
@@ -871,6 +876,7 @@ namespace SheetStream
         public RowWriter WriteCell(long value, CellStyle? style = null)
         {
             EnsureOpen();
+            if (_tableHeaderRow && _sheet.IsTableHeaderCell(RowIndex, NextColumn, out var header)) return WriteCell(header ?? HeaderText(value, style), style);
             BeginCellRaw(style, null);
             AppendFixed(ValueOpen);
             AppendInteger(value);
@@ -884,6 +890,7 @@ namespace SheetStream
         public RowWriter WriteCell(decimal value, CellStyle? style = null)
         {
             EnsureOpen();
+            if (_tableHeaderRow && _sheet.IsTableHeaderCell(RowIndex, NextColumn, out var header)) return WriteCell(header ?? HeaderText(value, style), style);
             BeginCellRaw(style, null);
             AppendFixed(ValueOpen);
             AppendNumber(value);
@@ -897,6 +904,7 @@ namespace SheetStream
         public RowWriter WriteCell(bool value, CellStyle? style = null)
         {
             EnsureOpen();
+            if (_tableHeaderRow && _sheet.IsTableHeaderCell(RowIndex, NextColumn, out var header)) return WriteCell(header ?? HeaderText(value, style), style);
             BeginCellRaw(style, TypeBoolean);
             AppendFixed(value ? BooleanTrue : BooleanFalse);
             if (_cache) _sheet.RecordText(RowIndex, NextColumn); // Booleans do not take part in SUM/AVERAGE over a range.
@@ -912,6 +920,7 @@ namespace SheetStream
         public RowWriter WriteCell(DateTime value, CellStyle? style = null)
         {
             EnsureOpen();
+            if (_tableHeaderRow && _sheet.IsTableHeaderCell(RowIndex, NextColumn, out var header)) return WriteCell(header ?? HeaderText(value, style), style);
             var styles = _sheet.Workbook.Styles;
             CellStyle effective;
             if (style != null) effective = style;
@@ -938,6 +947,7 @@ namespace SheetStream
         public RowWriter WriteCell(TimeSpan value, CellStyle? style = null)
         {
             EnsureOpen();
+            if (_tableHeaderRow && _sheet.IsTableHeaderCell(RowIndex, NextColumn, out var header)) return WriteCell(header ?? HeaderText(value, style), style);
             var styles = _sheet.Workbook.Styles;
             var effective = style ?? (_rowStyle == null ? styles.DurationStyle : _rowDurationStyle ??= styles.WithNumberFormat(_rowStyle, NumberFormats.Duration));
             BeginCellRaw(effective, null);
@@ -1022,6 +1032,7 @@ namespace SheetStream
         public RowWriter WriteFormula(string formula, CellStyle? style = null)
         {
             var text = PrepareFormula(formula);
+            RefuseHeaderFormula();
             if (_cache && _sheet.TryEvaluateFormula(text, RowIndex, NextColumn, out var value))
                 return WriteFormulaWithNumber(text, value, style);
             BeginCellRaw(style, null);
@@ -1044,6 +1055,7 @@ namespace SheetStream
         /// <summary>Shared by the explicit cached-value overload and the evaluator path; <paramref name="text"/> is already prepared.</summary>
         private RowWriter WriteFormulaWithNumber(string text, double cachedValue, CellStyle? style)
         {
+            RefuseHeaderFormula();
             // NaN and the infinities are not results Excel can store, and the text a double formats to for them
             // differs between .NET and .NET Standard. No value is better than a wrong one: the formula stays and
             // Excel calculates it on open, the same as for a formula written without a result.
@@ -1102,6 +1114,7 @@ namespace SheetStream
         public RowWriter WriteFormula(string formula, bool cachedValue, CellStyle? style = null)
         {
             var text = PrepareFormula(formula);
+            RefuseHeaderFormula();
             BeginCellRaw(style, TypeBoolean);
             AppendFormula(text);
             EnsureRoom(CellReserve);
@@ -1115,11 +1128,13 @@ namespace SheetStream
         private string PrepareFormula(string formula)
         {
             if (string.IsNullOrWhiteSpace(formula)) throw new ArgumentException("Formula cannot be empty.", nameof(formula));
+            FormulaText.EnsureCommaSeparators(formula, nameof(formula));
             EnsureOpen();
             EnsureColumn(); // Before the workbook is marked as holding formulas: a refused formula leaves nothing behind.
             _sheet.Workbook.HasFormulas = true;
             var text = formula.Trim();
-            return text[0] == '=' ? text.Substring(1) : text;
+            if (text[0] == '=') text = text.Substring(1);
+            return _sheet.Workbook.TemplateColumns is TableColumnUses columns ? columns.FollowCaller(text, _sheet.Name) : text;
         }
 
         /// <summary>Appends the closing <c>&gt;</c> of the cell's start tag and its <c>&lt;f&gt;</c> element.</summary>
@@ -1174,6 +1189,7 @@ namespace SheetStream
 
         private RowWriter WriteError(string errorCode, CellStyle? style)
         {
+            if (_tableHeaderRow && _sheet.IsTableHeaderCell(RowIndex, NextColumn, out var header)) return WriteCell(header ?? HeaderText(errorCode, style), style);
             BeginCellRaw(style, TypeError);
             AppendFixed(ValueOpen);
             AppendText(errorCode);
@@ -1182,6 +1198,19 @@ namespace SheetStream
             if (_cache) _sheet.RecordText(RowIndex, NextColumn);
             EndCellRaw(errorCode);
             return this;
+        }
+
+        /// <summary>The text of a value in the header cell of a table, which Excel only accepts as text.</summary>
+        private string HeaderText(object value, CellStyle? style) => _styles!.HeaderText(value, (style ?? _rowStyle)?.Id ?? 0, _date1904);
+
+        /// <summary>
+        /// Refuses a formula in the header cell of a table unless its result is given as text: Excel compares the stored
+        /// result with the column's name when it opens the file.
+        /// </summary>
+        private void RefuseHeaderFormula()
+        {
+            if (_tableHeaderRow && _sheet.IsTableHeaderCell(RowIndex, NextColumn, out _))
+                throw new InvalidOperationException($"Cell {CellReference.ToA1(RowIndex, NextColumn)} on sheet '{_sheet.Name}' is a header of a table and must hold text. Write the text itself, or give the formula's result as text: WriteFormula(formula, \"text\").");
         }
 
         /// <summary>

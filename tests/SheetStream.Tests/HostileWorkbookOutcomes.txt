@@ -268,7 +268,7 @@ many: sheet relationships | reader: hyperlinks | Reads
 many: sheet relationships | reader: merged ranges | Reads
 many: sheet relationships | reader: rows | Reads
 many: sheet relationships | reader: rows, async | Reads
-many: sheet relationships | template: fill rows | Refused
+many: sheet relationships | template: fill rows | Reads
 many: sheet relationships | template: read a style | Reads
 many: sheets in the workbook | edit: change a cell | Refused
 many: sheets in the workbook | edit: save untouched | Refused

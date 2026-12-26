@@ -153,11 +153,11 @@ The file is built into a temporary file and streamed to the response, so memory 
 | `ws.Cells[1, 1, 1, n].Style.Font.Bold = true` on a header row | `var bold = Styles.Create(o => o.Font.Bold = true); ws.Row(1).WriteCells(bold, headers)` |
 | `ws.Cells[ws.Dimension.Address].AutoFitColumns()` at the end | `ws.AutoFitColumns()` **before the first row** (it measures rows as they stream) |
 | `ws.Cells[r, c].Value = v` | `ws.Row(r).WriteCell(v)` or `ws.Cells[r, c].Value = v` |
-| `ws.Cells[r, c].Formula = "SUM(A1:A9)"` | `row.WriteFormula("SUM(A1:A9)")` |
+| `ws.Cells[r, c].Formula = "SUM(A1:A9)"` | `row.WriteFormula("SUM(A1:A9)")`; English form, a `;` between arguments throws |
 | `cell.Style.Numberformat.Format = "0.00%"` | `Styles.Create(o => o.NumberFormat = "0.00%")` |
 | `cell.Style.Border.BorderAround(ExcelBorderStyle.Thin)` | `Styles.Create(o => o.Border.Style = BorderStyle.Thin)` |
 | `ws.Column(2).Width = 20` | `ws.Column(2).SetWidth(20)` |
-| `ws.Cells["A1:D1"].Merge = true` | `ws.MergeCells("A1:D1")` |
+| `ws.Cells["A1:D1"].Merge = true` | `ws.MergeCells("A1:D1")`; overlapping merges throw |
 | `ws.Cells["A1:D1"].AutoFilter = true` | `ws.AutoFilter(1, 1, 4)` |
 | `ws.Tables.Add(ws.Cells["A1:D20"], "Sales")` | `ws.AddTable("Sales", "A1:D20")` |
 | `ws.ConditionalFormatting.AddLessThan(range)` | `ws.AddConditionalFormatting("D2:D20").CellValue(ConditionalOperator.LessThan, "0", style)` |

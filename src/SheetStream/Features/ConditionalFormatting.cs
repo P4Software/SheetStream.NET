@@ -92,6 +92,8 @@ namespace SheetStream
             Require(style);
             var needsTwo = op == ConditionalOperator.Between || op == ConditionalOperator.NotBetween;
             if (needsTwo && value2 == null) throw new ArgumentException("Between and NotBetween need a second value.", nameof(value2));
+            FormulaText.EnsureCommaSeparators(value1, nameof(value1));
+            if (needsTwo) FormulaText.EnsureCommaSeparators(value2!, nameof(value2));
             return Add((w, p) =>
             {
                 Start(w, "cellIs", p, style);
@@ -110,6 +112,7 @@ namespace SheetStream
         {
             if (string.IsNullOrWhiteSpace(formula)) throw new ArgumentException("Formula cannot be empty.", nameof(formula));
             Require(style);
+            FormulaText.EnsureCommaSeparators(formula, nameof(formula));
             return Add((w, p) =>
             {
                 Start(w, "expression", p, style);

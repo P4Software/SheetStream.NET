@@ -46,7 +46,7 @@ namespace SheetStream
     {
         private readonly XmlWriter _part;
         private readonly SortedDictionary<int, ColumnSettings> _columns = new SortedDictionary<int, ColumnSettings>();
-        private readonly List<string> _merges = new List<string>();
+        private readonly MergeList _merges = new MergeList();
         private readonly RowWriter _row;
 
         // Body: where <row> elements go. Normally the part itself; a temp file when AutoFit defers the header.
@@ -200,8 +200,11 @@ namespace SheetStream
         /// <summary>
         /// Merges the rectangle from (<paramref name="fromRow"/>, <paramref name="fromColumn"/>) to
         /// (<paramref name="toRow"/>, <paramref name="toColumn"/>). Only the top-left cell's value is shown.
-        /// Can be called at any time before the sheet is sealed; overlapping merges are not checked.
+        /// Can be called at any time before the sheet is sealed. Merging the same range again changes nothing.
         /// </summary>
+        /// <exception cref="ArgumentException">
+        /// The range shares a cell with another merge or with a table. Excel cannot open such a workbook.
+        /// </exception>
         public Worksheet MergeCells(int fromRow, int fromColumn, int toRow, int toColumn)
         {
             ValidateRow(fromRow, nameof(fromRow));
@@ -210,7 +213,16 @@ namespace SheetStream
                 throw new ArgumentException("Merge range must be a non-empty rectangle within the sheet.");
             if (fromRow == toRow && fromColumn == toColumn) return this; // A single cell is not a merge.
             EnsureNotSealed();
-            _merges.Add(CellReference.ToRange(fromRow, fromColumn, toRow, toColumn));
+            var range = new RangeReference(fromRow, fromColumn, toRow, toColumn);
+            foreach (var table in _tables)
+                if (table.Range.Overlaps(range))
+                    throw new ArgumentException($"Cannot merge {range} on sheet '{Name}': it overlaps table '{table.Name}' ({table.Range}), and Excel does not allow merged cells in a table.");
+            if (_merges.FindOverlap(range) is RangeReference other)
+            {
+                if (other.ToString() == range.ToString()) return this;
+                throw new ArgumentException($"Cannot merge {range} on sheet '{Name}': it overlaps the merged range {other}, and Excel cannot open a workbook with overlapping merges.");
+            }
+            _merges.Add(range);
             return this;
         }
 
@@ -270,7 +282,11 @@ namespace SheetStream
 
             EnsureBodyStarted();
             _row.End();
-            if (_templateSource != null) MergeTemplateRowsBefore(index);
+            if (_templateSource != null)
+            {
+                CompleteTemplateHeaders();
+                MergeTemplateRowsBefore(index);
+            }
             else if (_firstWrittenRow == 0) _firstWrittenRow = index;
             CurrentRow = index;
             if (options != null)
@@ -296,6 +312,7 @@ namespace SheetStream
 
             if (_templateSource != null)
             {
+                CompleteTemplateHeaders();
                 FinishTemplateSheet();
                 _part.Dispose();
                 _sealed = true;
@@ -531,10 +548,10 @@ namespace SheetStream
             {
                 _part.WriteStartElement("mergeCells");
                 _part.WriteAttributeString("count", _merges.Count.ToString(CultureInfo.InvariantCulture));
-                foreach (var range in _merges)
+                foreach (var range in _merges.Ranges)
                 {
                     _part.WriteStartElement("mergeCell");
-                    _part.WriteAttributeString("ref", range);
+                    _part.WriteAttributeString("ref", range.ToString());
                     _part.WriteEndElement();
                 }
                 _part.WriteEndElement();

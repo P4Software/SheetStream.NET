@@ -126,12 +126,13 @@ namespace SheetStream
             if (!template.HasPart(part))
                 throw new System.IO.InvalidDataException($"The workbook lists sheet '{sheetName}' but has no part '{part}' for it. The file is damaged.");
             if (edit) Worksheet.EnsureEditable(template, part, sheetName, _workbook.Package.Options.MaxEditableCells);
+            var tables = TemplateTable.Load(template, part);
             _names.Add(sheetName);
 
             SealCurrent();
             var writer = _workbook.Package.OpenPart(part);
             var sheet = new Worksheet(_workbook, position + 1, sheetName, writer);
-            sheet.AttachTemplate(template, part);
+            sheet.AttachTemplate(template, part, tables);
             _sheets.Add(sheet);
             if (edit)
             {

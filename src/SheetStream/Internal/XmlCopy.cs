@@ -64,9 +64,10 @@ namespace SheetStream.Internal
 
         /// <summary>
         /// Copies the current node and its whole subtree, rewriting attributes as it goes, and leaves the reader
-        /// on the node after it. Elements for which <paramref name="drop"/> returns true are skipped entirely.
+        /// on the node after it. Elements for which <paramref name="drop"/> returns true are skipped entirely, and the
+        /// text of formulas passes through <paramref name="formula"/>.
         /// </summary>
-        public static void CopySubtree(XmlReader r, XmlWriter w, AttributeRewriter? rewrite = null, Func<XmlReader, bool>? drop = null)
+        public static void CopySubtree(XmlReader r, XmlWriter w, AttributeRewriter? rewrite = null, Func<XmlReader, bool>? drop = null, Func<string, string>? formula = null)
         {
             if (r.NodeType != XmlNodeType.Element)
             {
@@ -78,6 +79,7 @@ namespace SheetStream.Internal
             // Iterative on purpose: a crafted template with thousands of nested elements would overflow the
             // stack of a recursive copy, and a StackOverflowException kills the process with no chance to catch it.
             var rootDepth = r.Depth;
+            var inFormula = false;
             var open = 0; // Elements started and not yet ended, relative to the subtree root.
             do
             {
@@ -99,22 +101,29 @@ namespace SheetStream.Internal
                             continue;
                         }
                         open++;
+                        inFormula = formula != null && HoldsFormula(r.LocalName);
                         r.Read();
                         continue;
                     case XmlNodeType.EndElement:
                         w.WriteFullEndElement();
                         open--;
+                        inFormula = false;
                         r.Read();
                         if (open == 0) return;
                         continue;
                     default:
-                        CopyNode(r, w);
+                        if (inFormula && r.NodeType == XmlNodeType.Text) XmlTextUtil.WriteText(w, formula!(r.Value));
+                        else CopyNode(r, w);
                         r.Read();
                         continue;
                 }
             }
             while (!r.EOF);
         }
+
+        /// <summary>True for the elements of sheets, tables and the workbook part whose text is a formula that can use a table.</summary>
+        public static bool HoldsFormula(string element)
+            => element == "f" || element == "definedName" || element == "calculatedColumnFormula" || element == "totalsRowFormula";
 
         /// <summary>
         /// Deepest nesting accepted below a copied element. Real SpreadsheetML parts nest about a dozen levels

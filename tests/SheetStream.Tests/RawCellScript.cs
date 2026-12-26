@@ -239,7 +239,7 @@ internal sealed class RawCellScript
         {
             if (string.IsNullOrWhiteSpace(s)) continue; // A blank formula is refused.
             var row = script.NewRow();
-            row.Add(new ScriptCell { Kind = ScriptKind.Formula, Text = s, Style = -1 });
+            row.Add(new ScriptCell { Kind = ScriptKind.Formula, Text = AsFormula(s), Style = -1 });
             row.Add(new ScriptCell { Kind = ScriptKind.FormulaText, Text = "A1&B1", Text2 = s, Style = style++ % StyleCount });
             row.Add(new ScriptCell { Kind = ScriptKind.RichText, Text = s, Text2 = s, Integer = style % 128, Style = -1 });
             row.Add(new ScriptCell { Kind = ScriptKind.RichText, Text = "head", Text2 = s, Integer = 0, Style = style++ % StyleCount });
@@ -414,8 +414,11 @@ internal sealed class RawCellScript
     private static string RandomFormula(Random r)
     {
         var text = RandomText(r);
-        return string.IsNullOrWhiteSpace(text) ? "A" + text + "1" : text;
+        return string.IsNullOrWhiteSpace(text) ? "A" + text + "1" : AsFormula(text);
     }
+
+    /// <summary>A bare semicolon in a formula is refused, so a text that has one goes in quotes.</summary>
+    private static string AsFormula(string text) => text.Contains(';') ? "\"" + text.Replace("\"", "\"\"") + "\"" : text;
 
     private static double Finite(double value) => double.IsNaN(value) || double.IsInfinity(value) ? 0.5 : value;
 

@@ -233,6 +233,58 @@ namespace SheetStream.Styles
             return format;
         }
 
+        /// <summary>
+        /// The text a value shows under a style, for the header cells of tables, which Excel only accepts as text.
+        /// </summary>
+        internal string HeaderText(object value, int styleId, bool date1904)
+        {
+            switch (value)
+            {
+                case string s: return s;
+                case bool b: return b ? "TRUE" : "FALSE";
+                case DateTime date: return DateText(styleId, date);
+                case DateTimeOffset date: return DateText(styleId, date.DateTime);
+                case TimeSpan duration: return DurationText(styleId, duration);
+                case Reading.ExcelErrorValue error: return error.Code;
+                case Enum e: return e.ToString();
+                case double _: case float _: case decimal _: case int _: case long _: case short _: case byte _:
+                case uint _: case ulong _: case ushort _: case sbyte _:
+                    var number = Convert.ToDouble(value, CultureInfo.InvariantCulture);
+                    return NumberText(styleId, number, date1904)
+                        ?? (value is double || value is float ? number.ToString("G15", CultureInfo.InvariantCulture) : ((IFormattable)value).ToString(null, CultureInfo.InvariantCulture));
+                case IFormattable formattable: return formattable.ToString(null, CultureInfo.InvariantCulture);
+                default: return value.ToString() ?? "";
+            }
+        }
+
+        /// <summary>The text a number shows under a style's number format, or null when the style has none.</summary>
+        private string? NumberText(int styleId, double value, bool date1904)
+        {
+            var format = DisplayFormat(styleId);
+            if (format == NumberDisplayFormat.General) return null;
+            if (!format.IsDate) return format.Render(value);
+            return value >= 0 && value < 2_900_000
+                ? RenderDate(NumberFormatId(styleId), DateTime.FromOADate(ExcelDate.FromSerial(value).ToOADate() + (date1904 ? 1462 : 0)), value)
+                : null;
+        }
+
+        /// <summary>The text a date shows under a style's number format; year first when that is not a date format.</summary>
+        internal string DateText(int styleId, DateTime value)
+            => DisplayFormat(styleId).IsDate
+                ? RenderDate(NumberFormatId(styleId), value, value.ToOADate())
+                : RenderDate(value.TimeOfDay == TimeSpan.Zero ? 14 : 22, value, 0);
+
+        /// <summary>The text a duration shows under a style's number format; hours, minutes and seconds when that is not a time format.</summary>
+        internal string DurationText(int styleId, TimeSpan value)
+            => DateDisplayText.Render(
+                DisplayFormat(styleId).IsDate ? NumberFormatCode(NumberFormatId(styleId))! : NumberFormats.Duration,
+                new DateTime(1899, 12, 30).AddTicks(value.Ticks), value.TotalDays);
+
+        // The built-in short date formats follow the regional settings of whoever opens the file. A text cannot, so it is
+        // written in the one order nobody misreads.
+        private string RenderDate(int numFmtId, DateTime date, double days)
+            => DateDisplayText.Render(numFmtId == 14 ? "yyyy-mm-dd" : numFmtId == 22 ? "yyyy-mm-dd hh:mm" : NumberFormatCode(numFmtId)!, date, days);
+
         /// <summary>Format code behind a number format id: built-in, registered here, or read from the template.</summary>
         private string? NumberFormatCode(int numFmtId)
         {

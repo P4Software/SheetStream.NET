@@ -123,6 +123,7 @@ namespace SheetStream
             string formula;
             try { formula = t.IndexOf('!') >= 0 ? RangeReference.QualifyAbsolute(t, "") : RangeReference.Parse(t).ToAbsolute(); }
             catch (ArgumentException) { formula = t; } // A defined name.
+            FormulaText.EnsureCommaSeparators(formula, nameof(rangeOrName));
             return Set("list", ValidationOperator.Between, formula, null);
         }
 
@@ -149,6 +150,7 @@ namespace SheetStream
         public DataValidation Custom(string formula)
         {
             if (string.IsNullOrWhiteSpace(formula)) throw new ArgumentException("Formula cannot be empty.", nameof(formula));
+            FormulaText.EnsureCommaSeparators(formula, nameof(formula));
             return Set("custom", ValidationOperator.Between, formula.Trim().TrimStart('='), null);
         }
 
