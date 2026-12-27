@@ -162,6 +162,7 @@ public class HardeningTests
         }
     }
 
+#if NET8_0_OR_GREATER
     [Fact]
     public void StreamedPartLimit_BoundsTheWorkOneFileCanCause_ThroughEveryWayIn()
     {
@@ -217,7 +218,9 @@ public class HardeningTests
         }).GetAwaiter().GetResult();
         Assert.IsType<InvalidDataException>(asyncEx);
     }
+#endif
 
+#if NET8_0_OR_GREATER
     [Fact]
     public async Task AsyncReader_RefusesTheSameHostileShapes()
     {
@@ -242,6 +245,7 @@ public class HardeningTests
             Assert.Throws<InvalidDataException>(() => ReadAll(bytes, options));
         }
     }
+#endif
 
     [Fact]
     public void OversizedSharedString_IsRejected()
@@ -274,6 +278,7 @@ public class HardeningTests
         Assert.Throws<InvalidDataException>(() => reader.ReadMergedRanges(0)); // Skips sheetData, still depth-checked.
     }
 
+#if NET8_0_OR_GREATER
     [Fact]
     public async Task AsyncReader_EnforcesTheSameLimits()
     {
@@ -290,7 +295,9 @@ public class HardeningTests
         await foreach (var row in lenient.ReadRowsAsync(0)) rows.Add(row);
         Assert.Equal(5000, ((string)rows[0][0]!).Length);
     }
+#endif
 
+#if NET8_0_OR_GREATER
     [Fact]
     public async Task ChunkedTextReading_ReturnsTheSameTextAsBefore()
     {
@@ -316,6 +323,7 @@ public class HardeningTests
             }
         }
     }
+#endif
 
     [Fact]
     public void NonSeekableStream_SpillsToATempFileAboveTheMemoryLimit()
@@ -342,6 +350,7 @@ public class HardeningTests
         Assert.Equal(2000, viaOpen.ReadRows(0).Count());
     }
 
+#if NET8_0_OR_GREATER
     [Fact]
     public async Task ExistingCallsWithDefaultLiterals_StillCompileAndBindToTheOldOverloads()
     {
@@ -363,6 +372,7 @@ public class HardeningTests
             File.Delete(path);
         }
     }
+#endif
 
     // ------------------------------------------------------------------ values a damaged file can carry
 

@@ -6,6 +6,24 @@ namespace SheetStream.Internal
     /// <summary>Checks and searches formula text without parsing it as a formula.</summary>
     internal static class FormulaText
     {
+        /// <summary>The longest formula Excel opens, in a cell or a rule, without the equals sign.</summary>
+        public const int MaxLength = 8192;
+
+        /// <summary>The longest formula of a defined name, one less than in a cell.</summary>
+        public const int MaxNameLength = 8191;
+
+        /// <summary>Refuses a formula that is too long for Excel, which would not open the workbook at all.</summary>
+        public static void EnsureFits(string formula, int max, string parameterName)
+        {
+            var end = formula.Length;
+            while (end > 0 && char.IsWhiteSpace(formula[end - 1])) end--;
+            var start = 0;
+            while (start < end && char.IsWhiteSpace(formula[start])) start++;
+            if (start < end && formula[start] == '=') start++;
+            if (end - start > max)
+                throw new ArgumentException($"The formula has {end - start:N0} characters, and Excel cannot open a workbook with one of more than {max:N0}. Put parts of it in cells of their own.", parameterName);
+        }
+
         /// <summary>
         /// Refuses the mistakes in a formula that can be told without knowing its functions and that Excel cannot open a
         /// workbook with: <c>;</c> between arguments and a decimal comma, which is how Excel shows formulas in many
@@ -16,6 +34,7 @@ namespace SheetStream.Internal
         /// <remarks>Runs for every formula written, so it allocates nothing.</remarks>
         public static void EnsureWellFormed(string formula, string parameterName)
         {
+            if (formula.Length > MaxLength) EnsureFits(formula, MaxLength, parameterName);
             // One bit for each open parenthesis, the innermost lowest: set when it only groups, clear when it holds the
             // arguments of a function. Beyond 64 levels the outermost are taken for functions, where every comma is fine.
             ulong groups = 0;

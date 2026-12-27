@@ -51,6 +51,7 @@ namespace SheetStream.Internal
                 case RichText run: EnsureFits(run.Text.Length, parameterName); return;
                 case RichText[] runs: EnsureFits(Length(runs), parameterName); return;
                 case IFormattable formattable: EnsureFits(formattable.ToString(null, CultureInfo.InvariantCulture)?.Length ?? 0, parameterName); return;
+                case System.Collections.IEnumerable _: throw new ArgumentException($"A {value.GetType().Name} cannot be the value of a cell: a cell holds one value.", parameterName);
                 default: EnsureFits(value.ToString()?.Length ?? 0, parameterName); return;
             }
         }
@@ -74,9 +75,13 @@ namespace SheetStream.Internal
             return total;
         }
 
-        private static void ThrowTooLong(long length, string parameterName)
-            => throw new ArgumentException(
-                "Excel cannot open a cell with more than " + MaxLength.ToString("N0", CultureInfo.InvariantCulture) + " characters; this text has "
+        private static void ThrowTooLong(long length, string parameterName) => throw TooLong(length, parameterName, null, 0, 0);
+
+        /// <summary>The exception for a text that does not fit, with the cell it was meant for when that is known.</summary>
+        public static ArgumentException TooLong(long length, string parameterName, string? sheet, int row, int column)
+            => new ArgumentException(
+                (sheet != null && row > 0 && column <= CellReference.MaxColumns ? $"Cell {CellReference.ToA1(row, column)} on sheet '{sheet}': " : "")
+                + "Excel cannot open a cell with more than " + MaxLength.ToString("N0", CultureInfo.InvariantCulture) + " characters; this text has "
                 + length.ToString("N0", CultureInfo.InvariantCulture) + ". Shorten it or split it over several cells.", parameterName);
     }
 }

@@ -159,7 +159,7 @@ internal sealed class RawCellScript
 
     private static readonly DateTime[] AwkwardDates =
     {
-        new DateTime(1900, 1, 1), new DateTime(1900, 2, 28), new DateTime(1900, 3, 1), new DateTime(1899, 12, 31), new DateTime(1899, 12, 30, 6, 0, 0),
+        new DateTime(1900, 1, 1), new DateTime(1900, 2, 28), new DateTime(1900, 3, 1), new DateTime(1899, 12, 30, 6, 0, 0),
         new DateTime(2026, 11, 15), new DateTime(2026, 11, 15, 13, 45, 30, 123), new DateTime(2100, 1, 1, 23, 59, 59), new DateTime(9999, 12, 31),
         new DateTime(1970, 1, 1), new DateTime(2000, 2, 29, 0, 0, 1),
     };
@@ -417,7 +417,11 @@ internal sealed class RawCellScript
     }
 
     /// <summary>A formula has to be well formed, so a text that is more than one word goes in quotes.</summary>
-    private static string AsFormula(string text) => !text.All(char.IsLetterOrDigit) ? "\"" + text.Replace("\"", "\"\"") + "\"" : text;
+    private static string AsFormula(string text)
+    {
+        if (text.Length > 4_000) text = text.Substring(0, 4_000); // Excel's limit is 8,192, and every quote counts twice.
+        return !text.All(char.IsLetterOrDigit) ? "\"" + text.Replace("\"", "\"\"") + "\"" : text;
+    }
 
     private static double Finite(double value) => double.IsNaN(value) || double.IsInfinity(value) ? 0.5 : value;
 

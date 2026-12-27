@@ -1,5 +1,5 @@
 ---
-title: "Roslyn analyzers (SS0001-SS0004)"
+title: "Roslyn analyzers (SS0001-SS0005)"
 description: "Roslyn analyzers that ship in the SheetStream.NET package and warn at build time when layout, row order or write mode break the streaming rules."
 ---
 
@@ -16,12 +16,13 @@ install: `dotnet add package SheetStream.NET` is enough, and the analyzer adds n
 
 | Id | Title | What it catches |
 |---|---|---|
-| [SS0001](#ss0001) | Layout setting after rows were written | `Column()`, `Columns()`, `FreezePanes()`, `TabColor`, `ShowGridLines`, `Zoom`, `RightToLeft`, `PageSetup.FitToWidth` / `FitToHeight` used after `Row()` or `LoadFrom*()` |
+| [SS0001](#ss0001) | Layout setting after rows were written | `Column()`, `Columns()`, `FreezePanes()`, `TabColor`, `ShowGridLines`, `Zoom`, `RightToLeft`, `PageSetup.FitToWidth` / `FitToHeight` used after `Row()` or `LoadFrom*()`, and `AutoFitColumns()` itself when it comes after them |
 | [SS0002](#ss0002) | Row() and Cells[] used on the same worksheet | A sheet written through both `Row()` streaming and `Cells[...]` random access |
 | [SS0003](#ss0003) | Rows must ascend | `Row(3)` after `Row(5)` on the same sheet |
 | [SS0004](#ss0004) | Package is never saved | A package created in a method that never calls `Save()` on it, so no workbook is written |
+| [SS0005](#ss0005) | Row writer used after the next row was started | Cells written through a variable that holds an earlier row, which land in the current one |
 
-All four are warnings in the `SheetStream` category.
+All five are warnings in the `SheetStream` category.
 
 ## How sure the analyzer is
 
@@ -66,6 +67,9 @@ sheet.AutoFitColumns();
 sheet.LoadFromCollection(orders);
 sheet.FreezePanes(1);              // fine: the header is written at save time
 ```
+
+This works only when `AutoFitColumns()` comes before the first row, because it measures the rows as they pass. After
+rows it throws, and is reported as SS0001 too.
 
 Sheets written through `Cells[...]` buffer everything until save, so the rule does not apply to them either.
 Settings that live after the data (`AutoFilter`, `MergeCells`, protection, validation, conditional formats, print
@@ -161,8 +165,31 @@ The rule looks at a local variable that is initialised with `new ExcelPackage(..
 `ExcelPackage.OpenTemplate(...)` or `ExcelPackage.Edit(...)`, and reports it when the method never calls `Save()`
 on it. It stays quiet as soon as the package is handed to anything else: passed as an argument, returned, stored
 in a field or another variable. Code elsewhere may save it then, and that code is out of the rule's sight. A
-`Save()` anywhere in the method, including inside a branch, a lambda or a local function, is enough.
+`Save()` through `workbook.Package` counts, and one anywhere in the method, including inside a branch, a lambda or a local function, is enough.
 `ExcelPackage.CreateBytes` and `ExcelResults.Excel` save for you and are never reported.
+
+A package opened with `Edit` only to look at it is reported as well. Use `ExcelReader` for that: it needs no `Save()` and
+no second copy of the file.
+
+<a id="ss0005"></a>
+
+## SS0005: Row writer used after the next row was started
+
+```csharp
+var title = sheet.Row();
+var header = sheet.Row();
+title.WriteCell("Orders");         // SS0005: lands in row 2
+```
+
+`Row()` returns the same writer for every row of a sheet, because rows are written one after the other. A variable that
+holds an earlier row therefore writes into the row that is open now. Finish each row before starting the next:
+
+```csharp
+sheet.Row().WriteCell("Orders");
+var header = sheet.Row();
+```
+
+or use `Cells[row, column]` for that sheet, which takes any order.
 
 ## Suppressing a warning
 
@@ -191,7 +218,7 @@ dotnet_diagnostic.SS0001.severity = none      # or suggestion, warning, error
 dotnet_diagnostic.SS0002.severity = error
 ```
 
-To turn the rules into build errors, set the severity to `error` the same way, or add `SS0001;SS0002;SS0003;SS0004` to
+To turn the rules into build errors, set the severity to `error` the same way, or add `SS0001;SS0002;SS0003;SS0004;SS0005` to
 `<WarningsAsErrors>` in the project file.
 
 ## Not what you expected?

@@ -171,6 +171,8 @@ namespace SheetStream.Styles
         public const string DateTime = "yyyy-mm-dd hh:mm:ss";
         /// <summary>Elapsed time that can exceed 24 hours.</summary>
         public const string Duration = "[h]:mm:ss";
+        /// <summary>Time of day: <c>h:mm:ss</c>.</summary>
+        public const string Time = "h:mm:ss";
         /// <summary>Forces text display; numbers are shown as typed.</summary>
         public const string Text = "@";
     }

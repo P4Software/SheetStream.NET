@@ -77,6 +77,7 @@ namespace SheetStream
                 Field = field;
                 Function = function;
                 Name = name;
+                if (!string.IsNullOrEmpty(numberFormat)) NumberFormatText.EnsureUsable(numberFormat!, nameof(numberFormat));
                 NumberFormat = numberFormat;
             }
 
@@ -135,26 +136,62 @@ namespace SheetStream
         /// <summary>The source header texts, in column order; these are the names <c>Add*Field</c> accepts.</summary>
         public IReadOnlyList<string> Headers => _headers;
 
+        private string _styleName = "PivotStyleMedium9";
+
         /// <summary>Built-in pivot style, e.g. "PivotStyleMedium9" (default), "PivotStyleLight16", "PivotStyleDark2".</summary>
-        public string StyleName { get; set; } = "PivotStyleMedium9";
+        public string StyleName
+        {
+            get => _styleName;
+            set { Sheet.EnsureWritable(); _styleName = value; }
+        }
+
+        private bool _showRowGrandTotals = true;
 
         /// <summary>Show the Grand Total column at the right (the total of each row). Default true.</summary>
-        public bool ShowRowGrandTotals { get; set; } = true;
+        public bool ShowRowGrandTotals
+        {
+            get => _showRowGrandTotals;
+            set { Sheet.EnsureWritable(); _showRowGrandTotals = value; }
+        }
+
+        private bool _showColumnGrandTotals = true;
 
         /// <summary>Show the Grand Total row at the bottom (the total of each column). Default true.</summary>
-        public bool ShowColumnGrandTotals { get; set; } = true;
+        public bool ShowColumnGrandTotals
+        {
+            get => _showColumnGrandTotals;
+            set { Sheet.EnsureWritable(); _showColumnGrandTotals = value; }
+        }
+
+        private bool _compact = true;
 
         /// <summary>
         /// Compact form (default): all row fields share one indented column, as Excel creates pivots. Set to
         /// <c>false</c> for outline form, where each row field gets its own column.
         /// </summary>
-        public bool Compact { get; set; } = true;
+        public bool Compact
+        {
+            get => _compact;
+            set { Sheet.EnsureWritable(); _compact = value; }
+        }
+
+        private bool _showRowStripes;
 
         /// <summary>Shade alternate rows with the style's banding.</summary>
-        public bool ShowRowStripes { get; set; }
+        public bool ShowRowStripes
+        {
+            get => _showRowStripes;
+            set { Sheet.EnsureWritable(); _showRowStripes = value; }
+        }
+
+        private bool _showColumnStripes;
 
         /// <summary>Shade alternate columns with the style's banding.</summary>
-        public bool ShowColumnStripes { get; set; }
+        public bool ShowColumnStripes
+        {
+            get => _showColumnStripes;
+            set { Sheet.EnsureWritable(); _showColumnStripes = value; }
+        }
 
         /// <summary>Puts a source column on the row axis. Fields nest in the order they are added.</summary>
         /// <param name="sourceColumnHeader">Header text of the source column, as passed in <c>headers</c> or captured from the table.</param>
@@ -493,7 +530,7 @@ namespace SheetStream
             }
 
             w.WriteStartElement("pivotTableStyleInfo");
-            w.WriteAttributeString("name", StyleName);
+            if (!string.IsNullOrEmpty(StyleName)) w.WriteAttributeString("name", StyleName);
             w.WriteAttributeString("showRowHeaders", "1");
             w.WriteAttributeString("showColHeaders", "1");
             w.WriteAttributeString("showRowStripes", ShowRowStripes ? "1" : "0");

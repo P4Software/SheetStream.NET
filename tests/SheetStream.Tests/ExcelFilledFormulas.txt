@@ -1,0 +1,193 @@
+# Formulas filled down and to the right by Excel 16: the formula, rows and columns moved, and what Excel made of it.
+=A3*B3	1	0	=A4*B4
+=A3*B3	10	0	=A13*B13
+=A3*B3	0	1	=B3*C3
+=A3*B3	7	4	=E10*F10
+=$A3*B$3+$C$3	1	0	=$A4*B$3+$C$3
+=$A3*B$3+$C$3	10	0	=$A13*B$3+$C$3
+=$A3*B$3+$C$3	0	1	=$A3*C$3+$C$3
+=$A3*B$3+$C$3	7	4	=$A10*F$3+$C$3
+=SUM(A1:A9)	1	0	=SUM(A2:A10)
+=SUM(A1:A9)	10	0	=SUM(A11:A19)
+=SUM(A1:A9)	0	1	=SUM(B1:B9)
+=SUM(A1:A9)	7	4	=SUM(E8:E16)
+=SUM($A$1:A9)	1	0	=SUM($A$1:A10)
+=SUM($A$1:A9)	10	0	=SUM($A$1:A19)
+=SUM($A$1:A9)	0	1	=SUM($A$1:B9)
+=SUM($A$1:A9)	7	4	=SUM($A$1:E16)
+=SUM(A:A)	1	0	=SUM(A:A)
+=SUM(A:A)	10	0	=SUM(A:A)
+=SUM(A:A)	0	1	=SUM(B:B)
+=SUM(A:A)	7	4	=SUM(E:E)
+=SUM($A:C)	1	0	=SUM($A:C)
+=SUM($A:C)	10	0	=SUM($A:C)
+=SUM($A:C)	0	1	=SUM($A:D)
+=SUM($A:C)	7	4	=SUM($A:G)
+=SUM(5:5)	1	0	=SUM(6:6)
+=SUM(5:5)	10	0	=SUM(15:15)
+=SUM(5:5)	0	1	=SUM(5:5)
+=SUM(5:5)	7	4	=SUM(12:12)
+=SUM($5:7)	1	0	=SUM($5:8)
+=SUM($5:7)	10	0	=SUM($5:17)
+=SUM($5:7)	0	1	=SUM($5:7)
+=SUM($5:7)	7	4	=SUM($5:14)
+='My Sheet'!B4+'O''Brien'!$B4	1	0	='My Sheet'!B5+'O''Brien'!$B5
+='My Sheet'!B4+'O''Brien'!$B4	10	0	='My Sheet'!B14+'O''Brien'!$B14
+='My Sheet'!B4+'O''Brien'!$B4	0	1	='My Sheet'!C4+'O''Brien'!$B4
+='My Sheet'!B4+'O''Brien'!$B4	7	4	='My Sheet'!F11+'O''Brien'!$B11
+=SUM(Jan:Mar!A1)	1	0	=SUM(Jan:Mar!A2)
+=SUM(Jan:Mar!A1)	10	0	=SUM(Jan:Mar!A11)
+=SUM(Jan:Mar!A1)	0	1	=SUM(Jan:Mar!B1)
+=SUM(Jan:Mar!A1)	7	4	=SUM(Jan:Mar!E8)
+=SUM(Jan!A1:B2)	1	0	=SUM(Jan!A2:B3)
+=SUM(Jan!A1:B2)	10	0	=SUM(Jan!A11:B12)
+=SUM(Jan!A1:B2)	0	1	=SUM(Jan!B1:C2)
+=SUM(Jan!A1:B2)	7	4	=SUM(Jan!E8:F9)
+="A1 and ""B2"""&C3	1	0	="A1 and ""B2"""&C4
+="A1 and ""B2"""&C3	10	0	="A1 and ""B2"""&C13
+="A1 and ""B2"""&C3	0	1	="A1 and ""B2"""&D3
+="A1 and ""B2"""&C3	7	4	="A1 and ""B2"""&G10
+=LOG10(A1)+ATAN2(A1,B1)	1	0	=LOG10(A2)+ATAN2(A2,B2)
+=LOG10(A1)+ATAN2(A1,B1)	10	0	=LOG10(A11)+ATAN2(A11,B11)
+=LOG10(A1)+ATAN2(A1,B1)	0	1	=LOG10(B1)+ATAN2(B1,C1)
+=LOG10(A1)+ATAN2(A1,B1)	7	4	=LOG10(E8)+ATAN2(E8,F8)
+=100000+A1*0.0025	1	0	=100000+A2*0.0025
+=100000+A1*0.0025	10	0	=100000+A11*0.0025
+=100000+A1*0.0025	0	1	=100000+B1*0.0025
+=100000+A1*0.0025	7	4	=100000+E8*0.0025
+=Rate*A1	1	0	=Rate*A2
+=Rate*A1	10	0	=Rate*A11
+=Rate*A1	0	1	=Rate*B1
+=Rate*A1	7	4	=Rate*E8
+=TAX2027*B2	1	0	=TAX2028*B3
+=TAX2027*B2	10	0	=TAX2037*B12
+=TAX2027*B2	0	1	=TAY2027*C2
+=TAX2027*B2	7	4	=TBB2034*F9
+=SUM(Sales[Qty])	1	0	=SUM(Sales[Qty])
+=SUM(Sales[Qty])	10	0	=SUM(Sales[Qty])
+=SUM(Sales[Qty])	0	1	=SUM(Sales[Qty])
+=SUM(Sales[Qty])	7	4	=SUM(Sales[Qty])
+=SUM(Sales[[#All],[Qty]])+A1	1	0	=SUM(Sales[[#All],[Qty]])+A2
+=SUM(Sales[[#All],[Qty]])+A1	10	0	=SUM(Sales[[#All],[Qty]])+A11
+=SUM(Sales[[#All],[Qty]])+A1	0	1	=SUM(Sales[[#All],[Qty]])+B1
+=SUM(Sales[[#All],[Qty]])+A1	7	4	=SUM(Sales[[#All],[Qty]])+E8
+=SUM(Sales[Unit '[x']])+B1	1	0	=SUM(Sales[Unit '[x']])+B2
+=SUM(Sales[Unit '[x']])+B1	10	0	=SUM(Sales[Unit '[x']])+B11
+=SUM(Sales[Unit '[x']])+B1	0	1	=SUM(Sales[Unit '[x']])+C1
+=SUM(Sales[Unit '[x']])+B1	7	4	=SUM(Sales[Unit '[x']])+F8
+=IF(A1="","",A1&"x")	1	0	=IF(A2="","",A2&"x")
+=IF(A1="","",A1&"x")	10	0	=IF(A11="","",A11&"x")
+=IF(A1="","",A1&"x")	0	1	=IF(B1="","",B1&"x")
+=IF(A1="","",A1&"x")	7	4	=IF(E8="","",E8&"x")
+=IFERROR(VLOOKUP(A1,$C$1:$D$9,2,FALSE),#N/A)	1	0	=IFERROR(VLOOKUP(A2,$C$1:$D$9,2,FALSE),#N/A)
+=IFERROR(VLOOKUP(A1,$C$1:$D$9,2,FALSE),#N/A)	10	0	=IFERROR(VLOOKUP(A11,$C$1:$D$9,2,FALSE),#N/A)
+=IFERROR(VLOOKUP(A1,$C$1:$D$9,2,FALSE),#N/A)	0	1	=IFERROR(VLOOKUP(B1,$C$1:$D$9,2,FALSE),#N/A)
+=IFERROR(VLOOKUP(A1,$C$1:$D$9,2,FALSE),#N/A)	7	4	=IFERROR(VLOOKUP(E8,$C$1:$D$9,2,FALSE),#N/A)
+={1,2,3}+A1	1	0	={1,2,3}+A2
+={1,2,3}+A1	10	0	={1,2,3}+A11
+={1,2,3}+A1	0	1	={1,2,3}+B1
+={1,2,3}+A1	7	4	={1,2,3}+E8
+=A1:B2 B1:C2	1	0	=A2:B3 B2:C3
+=A1:B2 B1:C2	10	0	=A11:B12 B11:C12
+=A1:B2 B1:C2	0	1	=B1:C2 C1:D2
+=A1:B2 B1:C2	7	4	=E8:F9 F8:G9
+=(A1,B2)	1	0	=(A2,B3)
+=(A1,B2)	10	0	=(A11,B12)
+=(A1,B2)	0	1	=(B1,C2)
+=(A1,B2)	7	4	=(E8,F9)
+=SUM((A1:A2,C1:C2))	1	0	=SUM((A2:A3,C2:C3))
+=SUM((A1:A2,C1:C2))	10	0	=SUM((A11:A12,C11:C12))
+=SUM((A1:A2,C1:C2))	0	1	=SUM((B1:B2,D1:D2))
+=SUM((A1:A2,C1:C2))	7	4	=SUM((E8:E9,G8:G9))
+=-A1^2%	1	0	=-A2^2%
+=-A1^2%	10	0	=-A11^2%
+=-A1^2%	0	1	=-B1^2%
+=-A1^2%	7	4	=-E8^2%
+=A1:INDEX(B:B,5)	1	0	=A2:INDEX(B:B,5)
+=A1:INDEX(B:B,5)	10	0	=A11:INDEX(B:B,5)
+=A1:INDEX(B:B,5)	0	1	=B1:INDEX(C:C,5)
+=A1:INDEX(B:B,5)	7	4	=E8:INDEX(F:F,5)
+=SUM(OFFSET(A1,0,0,3))	1	0	=SUM(OFFSET(A2,0,0,3))
+=SUM(OFFSET(A1,0,0,3))	10	0	=SUM(OFFSET(A11,0,0,3))
+=SUM(OFFSET(A1,0,0,3))	0	1	=SUM(OFFSET(B1,0,0,3))
+=SUM(OFFSET(A1,0,0,3))	7	4	=SUM(OFFSET(E8,0,0,3))
+=abc	1	0	=abc
+=abc	10	0	=abc
+=abc	0	1	=abc
+=abc	7	4	=abc
+=SUM(abc)	1	0	=SUM(abc)
+=SUM(abc)	10	0	=SUM(abc)
+=SUM(abc)	0	1	=SUM(abc)
+=SUM(abc)	7	4	=SUM(abc)
+=SUM(abc:B5)	1	0	=SUM(abc:B6)
+=SUM(abc:B5)	10	0	=SUM(abc:B15)
+=SUM(abc:B5)	0	1	=SUM(abc:C5)
+=SUM(abc:B5)	7	4	=SUM(abc:F12)
+=A9&"'"&B9	1	0	=A10&"'"&B10
+=A9&"'"&B9	10	0	=A19&"'"&B19
+=A9&"'"&B9	0	1	=B9&"'"&C9
+=A9&"'"&B9	7	4	=E16&"'"&F16
+=XFA5	1	0	=XFA6
+=XFA5	10	0	=XFA15
+=XFA5	0	1	=XFB5
+=XFA5	7	4	=#REF!
+=A1048570	1	0	=A1048571
+=A1048570	10	0	=#REF!
+=A1048570	0	1	=B1048570
+=A1048570	7	4	=#REF!
+=SUM(XEZ1:XFA1048560)	1	0	=SUM(XEZ2:XFA1048561)
+=SUM(XEZ1:XFA1048560)	10	0	=SUM(XEZ11:XFA1048570)
+=SUM(XEZ1:XFA1048560)	0	1	=SUM(XFA1:XFB1048560)
+=SUM(XEZ1:XFA1048560)	7	4	=SUM(#REF!)
+=TRUE+A1	1	0	=TRUE+A2
+=TRUE+A1	10	0	=TRUE+A11
+=TRUE+A1	0	1	=TRUE+B1
+=TRUE+A1	7	4	=TRUE+E8
+=INDIRECT("A1")	1	0	=INDIRECT("A1")
+=INDIRECT("A1")	10	0	=INDIRECT("A1")
+=INDIRECT("A1")	0	1	=INDIRECT("A1")
+=INDIRECT("A1")	7	4	=INDIRECT("A1")
+=HYPERLINK("#'My Sheet'!A1",A2)	1	0	=HYPERLINK("#'My Sheet'!A1",A3)
+=HYPERLINK("#'My Sheet'!A1",A2)	10	0	=HYPERLINK("#'My Sheet'!A1",A12)
+=HYPERLINK("#'My Sheet'!A1",A2)	0	1	=HYPERLINK("#'My Sheet'!A1",B2)
+=HYPERLINK("#'My Sheet'!A1",A2)	7	4	=HYPERLINK("#'My Sheet'!A1",E9)
+=SUMPRODUCT((A1:A5="x")*(B1:B5))	1	0	=SUMPRODUCT((A2:A6="x")*(B2:B6))
+=SUMPRODUCT((A1:A5="x")*(B1:B5))	10	0	=SUMPRODUCT((A11:A15="x")*(B11:B15))
+=SUMPRODUCT((A1:A5="x")*(B1:B5))	0	1	=SUMPRODUCT((B1:B5="x")*(C1:C5))
+=SUMPRODUCT((A1:A5="x")*(B1:B5))	7	4	=SUMPRODUCT((E8:E12="x")*(F8:F12))
+=N("A1")+N(A1)	1	0	=N("A1")+N(A2)
+=N("A1")+N(A1)	10	0	=N("A1")+N(A11)
+=N("A1")+N(A1)	0	1	=N("A1")+N(B1)
+=N("A1")+N(A1)	7	4	=N("A1")+N(E8)
+=Q1+R2+C3+RC1	1	0	=Q2+R3+C4+RC2
+=Q1+R2+C3+RC1	10	0	=Q11+R12+C13+RC11
+=Q1+R2+C3+RC1	0	1	=R1+S2+D3+RD1
+=Q1+R2+C3+RC1	7	4	=U8+V9+G10+RG8
+=BIN2DEC(A1)	1	0	=BIN2DEC(A2)
+=BIN2DEC(A1)	10	0	=BIN2DEC(A11)
+=BIN2DEC(A1)	0	1	=BIN2DEC(B1)
+=BIN2DEC(A1)	7	4	=BIN2DEC(E8)
+=DEC2HEX(A1)&HEX2BIN(B1)	1	0	=DEC2HEX(A2)&HEX2BIN(B2)
+=DEC2HEX(A1)&HEX2BIN(B1)	10	0	=DEC2HEX(A11)&HEX2BIN(B11)
+=DEC2HEX(A1)&HEX2BIN(B1)	0	1	=DEC2HEX(B1)&HEX2BIN(C1)
+=DEC2HEX(A1)&HEX2BIN(B1)	7	4	=DEC2HEX(E8)&HEX2BIN(F8)
+=A1<>B1	1	0	=A2<>B2
+=A1<>B1	10	0	=A11<>B11
+=A1<>B1	0	1	=B1<>C1
+=A1<>B1	7	4	=E8<>F8
+=ROW()+COLUMN(A1)	1	0	=ROW()+COLUMN(A2)
+=ROW()+COLUMN(A1)	10	0	=ROW()+COLUMN(A11)
+=ROW()+COLUMN(A1)	0	1	=ROW()+COLUMN(B1)
+=ROW()+COLUMN(A1)	7	4	=ROW()+COLUMN(E8)
+=Data!A1	1	0	=Data!A2
+=Data!A1	10	0	=Data!A11
+=Data!A1	0	1	=Data!B1
+=Data!A1	7	4	=Data!E8
+=LET(x,A1,x+B1)	1	0	=LET(x,A2,x+B2)
+=LET(x,A1,x+B1)	10	0	=LET(x,A11,x+B11)
+=LET(x,A1,x+B1)	0	1	=LET(x,B1,x+C1)
+=LET(x,A1,x+B1)	7	4	=LET(x,E8,x+F8)
+=SUM(FILTER(A1:A9,A1:A9>B1))	1	0	=SUM(FILTER(A2:A10,A2:A10>B2))
+=SUM(FILTER(A1:A9,A1:A9>B1))	10	0	=SUM(FILTER(A11:A19,A11:A19>B11))
+=SUM(FILTER(A1:A9,A1:A9>B1))	0	1	=SUM(FILTER(B1:B9,B1:B9>C1))
+=SUM(FILTER(A1:A9,A1:A9>B1))	7	4	=SUM(FILTER(E8:E16,E8:E16>F8))

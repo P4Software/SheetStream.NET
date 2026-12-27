@@ -16,6 +16,13 @@ namespace SheetStream
         /// <summary>Style of the header cells, or null.</summary>
         public CellStyle? HeaderStyle { get; set; }
 
+        /// <summary>
+        /// First row to write to (1-based), or null for the row after the last one written. It must lie below the rows already
+        /// written. In a template, the rows above it stay as they are designed: with a title in row 1 and the
+        /// headers in row 4, use <c>StartRow = 5</c> and <c>PrintHeaders = false</c>.
+        /// </summary>
+        public int? StartRow { get; set; }
+
         /// <summary>First column to write to (1-based). Default 1.</summary>
         public int StartColumn { get; set; } = 1;
 
@@ -31,7 +38,11 @@ namespace SheetStream
         /// <summary>Adds AutoFilter drop-downs to the header row (ignored when a table is created, which has its own).</summary>
         public bool AutoFilter { get; set; }
 
-        /// <summary>Per-column styles keyed by column name (property name, header text or data column name).</summary>
+        /// <summary>
+        /// Per-column styles, keyed by the header text and ignoring case: the name in <see cref="SheetColumnAttribute"/> or
+        /// <c>DisplayName</c>, or the property name when it has neither; the caption of a <c>DataTable</c> column, or its name
+        /// when it has none. A key that is no header is ignored, so one set of options can serve several loads.
+        /// </summary>
         public IDictionary<string, CellStyle> ColumnStyles { get; } = new Dictionary<string, CellStyle>(StringComparer.OrdinalIgnoreCase);
     }
 

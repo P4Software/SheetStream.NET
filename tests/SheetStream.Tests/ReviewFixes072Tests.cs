@@ -63,12 +63,7 @@ public class ReviewFixes072Tests
         return output.ToArray();
     }
 
-    private static void AssertValid(byte[] workbook)
-    {
-        using var doc = SpreadsheetDocument.Open(new MemoryStream(workbook), false);
-        var errors = new OpenXmlValidator(FileFormatVersions.Office2016).Validate(doc).ToList();
-        Assert.True(errors.Count == 0, string.Join(Environment.NewLine, errors.Select(e => $"{e.Path?.PartUri} {e.Path?.XPath}: {e.Description}")));
-    }
+    private static void AssertValid(byte[] workbook) => PackageCheck.Open(workbook).Dispose();
 
     private static List<string> ColumnNames(byte[] workbook, int table = 1)
         => XDocument.Parse(PartText(workbook, $"xl/tables/table{table}.xml")).Descendants(Main + "tableColumn").Select(c => c.Attribute("name")!.Value).ToList();
@@ -376,19 +371,36 @@ public class ReviewFixes072Tests
     {
         var output = new MemoryStream();
         using var package = ExcelPackage.Edit(new MemoryStream(WithTable()), output, leaveOpen: true);
-        package.Workbook.Worksheets.Edit("Before").Cells["A5"].Value = 1;
+        package.Workbook.Worksheets.Open("Before").Row(50).WriteCell(1); // Rows are written at once, and those above are copied.
         package.Workbook.Worksheets.Edit("Stock").Cells["B3"].Value = "Quantity";
         var ex = Assert.Throws<InvalidOperationException>(() => package.Save());
         Assert.Contains("'Before'", ex.Message);
         Assert.Contains("Stock[Qty]", ex.Message);
 
-        // The other way round, as the message says, it works.
-        var bytes = Edit(WithTable(), wb =>
+        // Sheets that are both edited are written at Save, so their order does not matter.
+        foreach (var tableFirst in new[] { true, false })
         {
-            wb.Worksheets.Edit("Stock").Cells["B3"].Value = "Quantity";
-            wb.Worksheets.Edit("Before").Cells["A5"].Value = 1;
+            var bytes = Edit(WithTable(), wb =>
+            {
+                if (tableFirst) wb.Worksheets.Edit("Stock").Cells["B3"].Value = "Quantity";
+                wb.Worksheets.Edit("Before").Cells["A5"].Value = 1;
+                if (!tableFirst) wb.Worksheets.Edit("Stock").Cells["B3"].Value = "Quantity";
+            });
+            Assert.Equal("SUM(Stock[Quantity])", Formulas(bytes, "xl/worksheets/sheet1.xml")[0]);
+        }
+    }
+
+    [Fact]
+    public void AHeader_CannotChangeOnceRowsOfAnotherSheetWereWritten()
+    {
+        Edit(WithTable(), wb =>
+        {
+            var stock = wb.Worksheets.Edit("Stock");
+            stock.Cells["B3"].Value = "Quantity";
+            wb.Worksheets.Open("Before").Row(50).WriteFormula("SUM(Stock[Quantity])");
+            Assert.Contains("can no longer change", Assert.Throws<InvalidOperationException>(() => stock.Cells["B3"].Value = "Count").Message);
+            stock.Cells["B4"].Value = 5; // The data still can.
         });
-        Assert.Equal("SUM(Stock[Quantity])", Formulas(bytes, "xl/worksheets/sheet1.xml")[0]);
     }
 
     [Fact]

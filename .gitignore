@@ -25,3 +25,6 @@ artifacts/
 docs/_site/
 docs/api/
 coverage/
+
+# Test fixture, made by Excel.
+!tests/SheetStream.Tests/ExcelTemplate.xlsx

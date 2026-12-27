@@ -143,6 +143,7 @@ The file is built into a temporary file and streamed to the response, so memory 
 | EPPlus | SheetStream |
 |---|---|
 | `new ExcelPackage()` … `GetAsByteArray()` | `ExcelPackage.CreateBytes(wb => …)` |
+| `new ExcelPackage(stream)`, stream used afterwards | `new ExcelPackage(stream, leaveOpen: true)`; without it the stream is closed with the package |
 | `await package.GetAsByteArrayAsync()` with queries awaited between sheets | `await ExcelPackage.CreateBytesAsync(async wb => { … await db.QueryAsync(…) … })` |
 | `new ExcelPackage(file)` … `SaveAs(file)` | `ExcelPackage.Create(path)` … `Save()` |
 | `new ExcelPackage(templateFile)` to fill a template | `ExcelPackage.OpenTemplate(template, output)` + `Worksheets.Open("Sheet")` |
@@ -154,17 +155,18 @@ The file is built into a temporary file and streamed to the response, so memory 
 | `ws.Cells[ws.Dimension.Address].AutoFitColumns()` at the end | `ws.AutoFitColumns()` **before the first row** (it measures rows as they stream) |
 | `ws.Cells[r, c].Value = v` | `ws.Row(r).WriteCell(v)` or `ws.Cells[r, c].Value = v` |
 | `ws.Cells[r, c].Formula = "SUM(A1:A9)"` | `row.WriteFormula("SUM(A1:A9)")`; English form: a `;` between arguments, a decimal comma outside a function, an unpaired parenthesis or a missing value (`A1+`) throws |
-| `cell.Style.Numberformat.Format = "0.00%"` | `Styles.Create(o => o.NumberFormat = "0.00%")` |
+| `cell.Style.Numberformat.Format = "0.00%"` | `Styles.Create(o => o.NumberFormat = "0.00%")`; a format Excel cannot open, or a .NET one such as `N2`, throws |
 | `cell.Style.Border.BorderAround(ExcelBorderStyle.Thin)` | `Styles.Create(o => o.Border.Style = BorderStyle.Thin)` |
 | `ws.Column(2).Width = 20` | `ws.Column(2).SetWidth(20)` |
 | `ws.Cells["A1:D1"].Merge = true` | `ws.MergeCells("A1:D1")`; overlapping merges throw |
-| `ws.Cells["A1:D1"].AutoFilter = true` | `ws.AutoFilter(1, 1, 4)` |
-| `ws.Tables.Add(ws.Cells["A1:D20"], "Sales")` | `ws.AddTable("Sales", "A1:D20")` |
+| `ws.Cells["A1:D1"].AutoFilter = true` | `ws.AutoFilter("A1:D1")` |
+| `ws.View.FreezePanes(2, 1)` | `ws.FreezePanes(rows: 1)`: the number of frozen rows and columns, not the first cell that moves. `FreezePanes(2, 1)` compiles and freezes two rows and a column |
+| `ws.Tables.Add(ws.Cells["A1:D20"], "Sales")` | `ws.AddTable("Sales", "A1:D20")` **before the header row is written**, or pass `columnNames` |
 | `ws.ConditionalFormatting.AddLessThan(range)` | `ws.AddConditionalFormatting("D2:D20").CellValue(ConditionalOperator.LessThan, "0", style)` |
 | `ws.DataValidations.AddListValidation("C2:C20")` | `ws.AddDataValidation("C2:C20").List("Open", "Closed")` |
 | `ws.Drawings.AddChart("c", eChartType.ColumnClustered)` | `ws.AddChart(ChartType.Column, "F2:M20")` |
 | `ws.Drawings.AddPicture("logo", file)` | `ws.AddPicture(path, row, column)` |
-| `ws.Cells["A1"].Hyperlink = new Uri(url)` | `row.WriteHyperlink(text, url)` |
+| `ws.Cells["A1"].Hyperlink = new Uri(url)` | `row.WriteHyperlink(text, url)`; spaces are encoded and Windows paths accepted |
 | `ws.Comments.Add(cell, text, author)` | `ws.AddComment(row, column, text, author)` |
 | `ws.Protection.IsProtected = true` | `ws.Protect(password)` |
 | `ws.PrinterSettings.Orientation = eOrientation.Landscape` | `ws.PageSetup.Orientation = PageOrientation.Landscape` |

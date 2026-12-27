@@ -77,6 +77,48 @@ public class LayoutAfterRowsTests
     ");
 
     [Fact]
+    public Task AutoFitColumns_in_the_initializer_lifts_the_rule() => AnalyzerTest.Verify(@"
+        var sheet = workbook.Worksheets.Add(""Orders"").AutoFitColumns();
+        sheet.LoadFromCollection(orders);
+        sheet.FreezePanes(1);
+    ");
+
+    [Fact]
+    public Task AutoFitColumns_after_rows_is_reported_and_lifts_nothing() => AnalyzerTest.Verify(@"
+        var sheet = workbook.Worksheets.Add(""Orders"");
+        sheet.LoadFromCollection(orders);
+        {|SS0001:sheet.FreezePanes(1)|};
+        {|SS0001:sheet.AutoFitColumns()|};
+    ");
+
+    [Fact]
+    public Task LoadFromArrays_writes_rows() => AnalyzerTest.Verify(@"
+        var sheet = workbook.Worksheets.Add(""Orders"");
+        sheet.LoadFromArrays(new[] { new object[] { 1 } });
+        {|SS0001:sheet.FreezePanes(1)|};
+    ");
+
+    [Fact]
+    public Task Local_functions_at_the_end_of_the_method_are_not_late() => AnalyzerTest.Verify(@"
+        var sheet = workbook.Worksheets.Add(""Orders"");
+        ApplyLayout();
+        WriteTitle();
+        sheet.Row(5).WriteCell(1);
+        void ApplyLayout() { sheet.FreezePanes(1); sheet.Column(1).SetWidth(20); }
+        void WriteTitle() => sheet.Row(1).WriteCell(""title"");
+        void Both() { sheet.Row(9); {|SS0001:sheet.FreezePanes(1)|}; }
+    ");
+
+    [Fact]
+    public Task A_swap_by_deconstruction_is_a_reassignment() => AnalyzerTest.Verify(@"
+        var a = workbook.Worksheets.Add(""A"");
+        var b = workbook.Worksheets.Add(""B"");
+        a.Row().WriteCell(1);
+        (a, b) = (b, a);
+        a.FreezePanes(1);
+    ");
+
+    [Fact]
     public Task Cells_lifts_the_rule() => AnalyzerTest.Verify(@"
         var sheet = workbook.Worksheets.Add(""Orders"");
         sheet.Cells[1, 1].Value = ""Id"";

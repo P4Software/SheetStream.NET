@@ -134,34 +134,39 @@ namespace SheetStream.Reading
             // reader's would make a second call on a large genuine sheet fail where the first succeeded.
             var held = new MemoryBudget(_options.MaxLoadedPartBytes);
 
-            // A sheet is streamed, not loaded, so it gets the token guard but no size cap.
-            using (var xr = XmlReader.Create(Guard(SheetEntry(sheetIndex), held: false), SheetSettings(async: false)))
+            Enter();
+            try
             {
-                // Cursor discipline: every branch leaves the reader on the next unread node, so the loop never
-                // calls Read() after a method that already advanced it (Skip and the collectors both do).
-                Advance(xr);
-                while (!xr.EOF)
+                // A sheet is streamed, not loaded, so it gets the token guard but no size cap.
+                using (var xr = XmlReader.Create(Guard(SheetEntry(sheetIndex), held: false), SheetSettings(async: false)))
                 {
-                    if (xr.NodeType != XmlNodeType.Element) { Advance(xr); continue; }
-
-                    if (xr.LocalName == "sheetData")
-                    {
-                        SkipElement(xr); // The bulk of the file: advances past </sheetData> without materialising cells.
-                        continue;
-                    }
-                    if (merges != null && xr.LocalName == "mergeCells")
-                    {
-                        CollectMerges(xr, merges, held);
-                        continue;
-                    }
-                    if (links != null && xr.LocalName == "hyperlinks")
-                    {
-                        CollectHyperlinks(xr, links, part, ref externalTargets, held);
-                        continue;
-                    }
+                    // Cursor discipline: every branch leaves the reader on the next unread node, so the loop never
+                    // calls Read() after a method that already advanced it (Skip and the collectors both do).
                     Advance(xr);
+                    while (!xr.EOF)
+                    {
+                        if (xr.NodeType != XmlNodeType.Element) { Advance(xr); continue; }
+
+                        if (xr.LocalName == "sheetData")
+                        {
+                            SkipElement(xr); // The bulk of the file: advances past </sheetData> without materialising cells.
+                            continue;
+                        }
+                        if (merges != null && xr.LocalName == "mergeCells")
+                        {
+                            CollectMerges(xr, merges, held);
+                            continue;
+                        }
+                        if (links != null && xr.LocalName == "hyperlinks")
+                        {
+                            CollectHyperlinks(xr, links, part, ref externalTargets, held);
+                            continue;
+                        }
+                        Advance(xr);
+                    }
                 }
             }
+            finally { Exit(); }
         }
 
         /// <summary>Reads the children of a <c>mergeCells</c> element (positioned on its start) and leaves the reader on the node after it.</summary>
@@ -204,7 +209,7 @@ namespace SheetStream.Reading
                     if (reference != null && TryParseRange(reference, out var r))
                     {
                         string? url = null;
-                        var rid = xr.GetAttribute("id", OpenXmlNamespaces.Relationships);
+                        var rid = RelationshipId(xr);
                         if (rid != null)
                         {
                             if (externalTargets == null) externalTargets = LoadHyperlinkTargets(sheetPart, held);

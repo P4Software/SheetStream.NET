@@ -25,7 +25,13 @@ namespace SheetStream.Analyzers
             if (first.Syntax.SpanStart >= second.Syntax.SpanStart) return false;
 
             var secondAncestors = new HashSet<IOperation>();
-            for (var a = second.Parent; a != null; a = a.Parent) secondAncestors.Add(a);
+            for (var a = second.Parent; a != null; a = a.Parent)
+            {
+                // A local function is usually declared at the end of the method and called earlier, so its place in the source
+                // says nothing about when it runs. A lambda, by contrast, cannot run before the line it is written on.
+                if (a is ILocalFunctionOperation && !Contains(a, first)) return false;
+                secondAncestors.Add(a);
+            }
 
             for (var a = first.Parent; a != null; a = a.Parent)
             {
@@ -35,6 +41,13 @@ namespace SheetStream.Analyzers
                 if (MayNotRunChildren(a)) return false;
             }
             return false; // Different operation blocks (field initialisers vs. body): no ordering claim.
+        }
+
+        private static bool Contains(IOperation ancestor, IOperation operation)
+        {
+            for (var a = operation.Parent; a != null; a = a.Parent)
+                if (a == ancestor) return true;
+            return false;
         }
 
         /// <summary>

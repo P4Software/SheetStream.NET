@@ -43,9 +43,17 @@ namespace SheetStream.AspNetCore
         {
             if (httpContext == null) throw new ArgumentNullException(nameof(httpContext));
             var ct = httpContext.RequestAborted;
-            var path = Path.GetTempFileName();
-            await using var temp = new FileStream(path, FileMode.Create, FileAccess.ReadWrite, FileShare.None, 1 << 16,
-                FileOptions.DeleteOnClose | FileOptions.Asynchronous);
+            var file = new FileStreamOptions
+            {
+                Mode = FileMode.CreateNew,
+                Access = FileAccess.ReadWrite,
+                Share = FileShare.None,
+                BufferSize = 1 << 16,
+                Options = FileOptions.DeleteOnClose | FileOptions.Asynchronous,
+            };
+            // Linux and macOS share one temporary folder between all users: only the owner may read the workbook.
+            if (!OperatingSystem.IsWindows()) file.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+            await using var temp = new FileStream(Path.Combine(Path.GetTempPath(), "sheetstream-" + Path.GetRandomFileName()), file);
 
             using (var package = new ExcelPackage(temp, leaveOpen: true, Options))
             {

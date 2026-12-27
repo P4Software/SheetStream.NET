@@ -355,6 +355,10 @@ namespace SheetStream.Styles
         /// <summary>Style applied to date-with-time cells written without an explicit style (built-in format 22).</summary>
         internal CellStyle DateTimeStyle => _dateTimeStyle ??= Create(o => o.NumberFormat = "m/d/yy h:mm");
 
+        /// <summary>Style applied to time-of-day cells written without an explicit style (built-in format 21).</summary>
+        internal CellStyle TimeStyle => _timeStyle ??= Create(o => o.NumberFormat = NumberFormats.Time);
+        private CellStyle? _timeStyle;
+
         /// <summary>Style applied to <see cref="TimeSpan"/> cells written without an explicit style (built-in format 46).</summary>
         internal CellStyle DurationStyle => _durationStyle ??= Create(o => o.NumberFormat = NumberFormats.Duration);
 
@@ -408,6 +412,7 @@ namespace SheetStream.Styles
             if (string.IsNullOrEmpty(formatCode)) return 0;
             if (BuiltInNumberFormats.TryGetValue(formatCode!, out var builtIn)) return builtIn;
             if (_numberFormatIndex.TryGetValue(formatCode!, out var id)) return id;
+            NumberFormatText.EnsureUsable(formatCode!, nameof(StyleOptions.NumberFormat)); // Not one the template already has.
             // Only a new format is refused: a template that already holds more can still be filled with its own.
             if ((_templateCounts.TryGetValue("numFmts", out var existing) ? existing : 0) + _customNumberFormats.Count >= MaxCustomNumberFormats)
                 throw new InvalidOperationException($"The workbook already has {MaxCustomNumberFormats} custom number formats, and Excel cannot open one with more. Reuse formats: cells that show the same unit or currency can share one style.");
@@ -820,8 +825,10 @@ namespace SheetStream.Styles
 
             public static FontSpec From(FontOptions f)
             {
-                if (f.Size <= 0) throw new ArgumentOutOfRangeException(nameof(FontOptions.Size), f.Size, "Font size must be positive.");
+                if (!(f.Size >= 1 && f.Size < 410)) throw new ArgumentOutOfRangeException(nameof(FontOptions.Size), f.Size, "Font size must be between 1 and 409 points. Excel cannot open a workbook with another size.");
                 if (string.IsNullOrWhiteSpace(f.Name)) throw new ArgumentException("Font name cannot be empty.", nameof(FontOptions.Name));
+                if (f.Name.Length > 31) throw new ArgumentException($"The font name '{f.Name}' has {f.Name.Length} characters. Excel cannot open a workbook with a font name of more than 31.", nameof(FontOptions.Name));
+                XmlTextUtil.EnsureNoControlCharacters(f.Name, "font name", nameof(FontOptions.Name));
                 return new FontSpec(f.Bold, f.Italic, f.Underline, f.Strikethrough, f.Size, f.Name, f.Color);
             }
 

@@ -22,6 +22,21 @@ Please give us that window before disclosing publicly. If you have not heard bac
 
 Every release is built by the public `Release` workflow in this repository. Each package carries a signed build-provenance attestation (`gh attestation verify SheetStream.NET.<version>.nupkg --owner P4Software`), and the GitHub release includes an SPDX software bill of materials. The packages have no runtime dependencies.
 
+## Values from people you do not know
+
+What a user typed is safe in a cell and can be harmful in a formula or a link:
+
+- **Text never becomes a formula.** `WriteCell`, `Cells[...].Value` and the `LoadFrom` methods write a string as text, whatever it starts with, so `=cmd|...` or `+1+1` is shown and not run. There is no need to put a quote in front.
+- **Do not build formulas from a user's text.** `WriteFormula`, `Cells[...].Formula`, defined names, and the formulas of validations and conditional formats are given to Excel as they are.
+- **Check the addresses of links.** `WriteHyperlink` and `AddHyperlink` store any scheme, also `javascript:` and `file://server/share`, which can make Windows sign in to a server of someone else's choice. When the address comes from a user, let through only what you expect:
+
+  ```csharp
+  if (Uri.TryCreate(url, UriKind.Absolute, out var link) && (link.Scheme == Uri.UriSchemeHttp || link.Scheme == Uri.UriSchemeHttps)) row.WriteHyperlink(text, url);
+  else row.WriteCell(text);
+  ```
+
+- **Headers and footers** read `&` as a code: use `PageSetup.EscapeText`.
+
 ## Scope notes
 
 - **Opening untrusted files.** Every way of opening a workbook the library did not write is in scope: `ExcelReader`, `ExcelPackage.OpenTemplate` and `ExcelPackage.Edit`. DTD processing and external entity resolution are disabled. From 0.6.0 all three bound what a crafted file can make them hold in memory and how much work it can cause (`ReaderOptions`, and `PackageOptions.SourceLimits` for templates and edits), and end in `InvalidDataException`, `XmlException`, `FormatException` or `OverflowException` for a file they cannot process. Reports of crashes, hangs, other exception types or memory use beyond the configured limits on a crafted file are in scope; please include the options you used. Versions before 0.6.0 are known to be affected by memory exhaustion (see the changelog) and should not be used on untrusted files.

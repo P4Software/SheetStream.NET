@@ -2,7 +2,8 @@
 
   <!--
     Runs the netstandard2.0 build of the library on .NET Framework 4.8, the runtime the README promises
-    support for and the one the main test project (modern .NET only) cannot cover. Windows only, so this
+    support for and the one the main test project (modern .NET only) cannot cover: its own tests, and every test
+    of the main project that needs nothing newer. Windows only, so this
     project is deliberately not in SheetStream.slnx: the Linux build would have nothing to run it on. The
     Windows CI job and anyone on Windows run it with: dotnet test tests/SheetStream.NetFx.Tests
   -->
@@ -11,12 +12,23 @@
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
     <IsPackable>false</IsPackable>
+    <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
 
   <ItemGroup>
     <PackageReference Include="Microsoft.NET.Test.Sdk" />
     <PackageReference Include="xunit" />
     <PackageReference Include="xunit.runner.visualstudio" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Remove="System.Net.Http" />
+    <Using Include="Xunit" />
+    <PackageReference Include="DocumentFormat.OpenXml" />
+    <Compile Include="..\SheetStream.Tests\*.cs" Exclude="..\SheetStream.Tests\Async*.cs;..\SheetStream.Tests\CellWritingAllocationTests.cs;..\SheetStream.Tests\HostileWorkbookTests.cs" LinkBase="Shared" />
+    <EmbeddedResource Include="..\SheetStream.Tests\*.txt" LogicalName="%(Filename)%(Extension)" />
+    <EmbeddedResource Include="..\SheetStream.Tests\*.xlsx" LogicalName="%(Filename)%(Extension)" />
+    <None Include="..\corpus\excel\*" Link="corpus\excel\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

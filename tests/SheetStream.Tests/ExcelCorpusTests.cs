@@ -160,6 +160,7 @@ public class ExcelCorpusTests
         AssertNoProblems(name, Compare(expected, ReadCells(reader), name == "dates-1904"));
     }
 
+#if NET8_0_OR_GREATER
     [Theory]
     [MemberData(nameof(Workbooks))]
     public async Task AsyncReader_AgreesWithExcel_OnEveryCell(string name)
@@ -173,6 +174,7 @@ public class ExcelCorpusTests
                     if (row.Values[c] != null) cells[(sheet, A1(row.Index, c + 1))] = row.Values[c]!;
         AssertNoProblems(name, Compare(expected, cells, name == "dates-1904"));
     }
+#endif
 
     [Theory]
     [MemberData(nameof(Workbooks))]

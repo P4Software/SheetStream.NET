@@ -1,17 +1,17 @@
 ---
 title: "Gap analysis versus EPPlus 8"
-description: "Area-by-area comparison of SheetStream.NET 0.5.0 and EPPlus 8: where each is stronger, how big the remaining gaps are and the order to close them."
+description: "Area-by-area comparison of SheetStream.NET and EPPlus 8: where each is stronger, how big the remaining gaps are and the order to close them."
 ---
 
-# Gap analysis: SheetStream.NET 0.5.0 versus EPPlus 8
+# Gap analysis: SheetStream.NET versus EPPlus 8
 
-*Written 2026-10-14 against EPPlus 8.7.1 (NuGet, 2026-09-22) and SheetStream 0.4.0; revised 2026-11-13 for SheetStream.NET 0.5.0 (the SheetStream side only: the EPPlus facts were not re-checked for the revision). EPPlus facts come from EPPlus Software's own feature page, wiki, API reference, release notes and licence pages; the source list is at the end. SheetStream facts come from the repository and its tests. Nothing here is a benchmark of EPPlus 8 itself: its licence does not allow P4 Software to run it, so timings use the last LGPL release, 4.5.3.3.*
+*Written 2026-10-14 against EPPlus 8.7.1 (NuGet, 2026-09-22) and SheetStream 0.4.0; revised 2026-11-13 for SheetStream.NET 0.5.0 and 2026-12-27 for 0.8.0 (the SheetStream side only: the EPPlus facts were not re-checked for the revision). EPPlus facts come from EPPlus Software's own feature page, wiki, API reference, release notes and licence pages; the source list is at the end. SheetStream facts come from the repository and its tests. Nothing here is a benchmark of EPPlus 8 itself: its licence does not allow P4 Software to run it, so timings use the last LGPL release, 4.5.3.3.*
 
 The goal set for SheetStream is **as good as or better than EPPlus 8 in every aspect**. This document says, area by area, where that is already true, where it is not, how big each gap is, and in what order to close them. Effort is given in agent-days at the pace of the 0.4.0 work (roughly one of these days per feature of the size of pivot tables or edit mode).
 
 ## 1. Summary
 
-| Area | EPPlus 8 | SheetStream.NET 0.5.0 | Verdict |
+| Area | EPPlus 8 | SheetStream.NET | Verdict |
 |---|---|---|---|
 | Licence, dependencies, platforms | Commercial, US$569/dev/yr, 5 dependencies, 16 MB package | MIT, zero dependencies, 226 KB, Native AOT, bundled analyzer | **SheetStream better** |
 | Performance and memory | Whole workbook in memory; official: 100k × 200 cells in 29 s | Streaming; 100k × 10 in 0.25 s, 0.16 MB allocated; 1M rows at 159 MB peak | **SheetStream better** |
@@ -40,7 +40,7 @@ These are the reasons to choose SheetStream today, and they must be protected wh
 - **Memory and speed for exports.** Writing 100,000 × 10 formatted cells: 0.25 s and 0.16 MB allocated (0.08 s with fastest compression); EPPlus 4.5.3.3 takes 2.2 s and 390 MB (both on one Azure VM, 2026-11-18; see the benchmarks); EPPlus' own 8.6 figure for 100,000 × 200 cells is 29 s with the whole workbook in memory. One million rows write with a 159 MB peak working set including the output buffer. A 10,000-column sheet is the same cost as a 10,000-row one.
 - **Memory for imports.** `ExcelReader` streams rows (2.7 MB above baseline for a 100,000-row file); EPPlus loads the package.
 - **Native AOT and trimming.** `IsAotCompatible` and `IsTrimmable` on `net8.0`, with a source generator that removes reflection from object mapping. EPPlus has no AOT or trimming claim.
-- **Design-time safety.** A Roslyn analyzer in the package turns the three streaming mistakes into IDE warnings. EPPlus validates nothing at design time, and by its own docs does not validate formulas or number formats on write either.
+- **Design-time safety.** A Roslyn analyzer in the package turns five streaming mistakes into IDE warnings, and formulas, number formats, names and ranges that Excel could not open are refused where they are written. EPPlus validates nothing at design time, and by its own docs does not validate formulas or number formats on write either.
 - **ASP.NET Core.** `ExcelResults.Excel` streams a download with accurate `Content-Length` and no synchronous I/O; `LoadFromAsyncEnumerable` feeds an EF Core query straight into a sheet.
 - **Supply chain.** SHA-pinned actions, SBOM and signed build provenance on every release, Trusted Publishing, OpenSSF Scorecard, fuzz tests. EPPlus code-signs its assemblies with a certificate (which SheetStream does not, see 3.1).
 - **Reading files from strangers.** Since 0.5.0 `ExcelReader` bounds what a crafted file can make it allocate: text per cell and per row, the unpacked size of parts held in memory, tag length and XML nesting depth. A 192 KB file that unpacked to a 200-million-character cell is rejected at a 32 MB peak. (Templates and edit mode load the whole source workbook and are for files the application owns.)
@@ -69,11 +69,11 @@ Each table lists what EPPlus 8 has, what SheetStream has, and the plan. "Busines
 | Copy ranges and worksheets (with styles, across workbooks) | Yes, many options | No | Medium, Business | Copy range within a sheet and copy sheet within a workbook in edit mode: 2 |
 | Password-protected files (encryption), read and write | Standard and Agile, AES 128/192/256 | No | **Medium, Business** (users upload encrypted files) | Read (Agile and Standard, AES/SHA with .NET inbox crypto): 2.5; write: 2 |
 | Digital signatures, signature lines | Yes (8.0) | No | Niche | net8.0-only implementation with `System.Security.Cryptography.Xml` from the shared framework: 3. Defer |
-| VBA: keep macros in `.xlsm` | Create, sign, protect | Untested (edit mode copies unknown parts) | Small, Business | Test and document `.xlsm` round-trip in edit and template mode; keep macro-enabled content types: 0.5. Creating modules: 3, defer |
+| VBA: keep macros in `.xlsm` | Create, sign, protect | Kept by `Edit` and templates; writing one to `.xlsx` is refused | Small | Creating modules: 3, defer |
 | CSV / text import and export | `LoadFromText`, `SaveToText`, fixed width | No | **Small, Business** | `ExcelReader.OpenCsv` / `ReadCsv` and `Worksheet.LoadFromCsv`, `ExcelReader.ToCsv`: 1.5 |
-| Save as template (.xltx) | Yes (8.7) | No | Small | Content-type switch at save: 0.3 |
+| Save as template (.xltx) | Yes (8.7) | Yes: `Create`, `OpenTemplate` and `Edit` follow the extension | None | — |
 | OLE objects, external connections and query tables, sensitivity labels | Yes (8.0 to 8.3) | No | Niche; labels need the Microsoft SDK | Non-goal (section 4) |
-| Strict OOXML | Not supported | Not supported | None | — |
+| Strict OOXML | Not supported | Read by `ExcelReader`; refused with an explanation by `Edit` and templates | None (ahead for reading) | — |
 
 ### 3.3 Worksheets and cells
 

@@ -26,11 +26,17 @@ namespace SheetStream
             public string? RawType;
             public List<RawAttribute>? RawAttributes;
 
-            /// <summary>
-            /// True for the cell that holds the text of a shared formula. Its dependents only reference it, so
-            /// changing its content would leave them without a formula; such a change is refused instead.
-            /// </summary>
-            public bool SharedFormulaMaster;
+            /// <summary>The filled-down formula this cell takes part in, either as the cell with its text or as one that points at it.</summary>
+            public SharedFormula? Shared;
+
+            /// <summary>The number of that formula in the file, while the cell is being loaded.</summary>
+            public string? SharedIndex;
+
+            /// <summary>True for a loaded cell with a formula, also when the text is not known.</summary>
+            public bool HasFormula;
+
+            /// <summary>The range an array formula in this cell fills with its results, when that is more than the cell itself.</summary>
+            public RangeReference? Results;
 
             /// <summary>Forgets the original XML because the caller is replacing the cell's content.</summary>
             public void DiscardRaw()
@@ -38,7 +44,9 @@ namespace SheetStream
                 RawInner = null;
                 RawType = null;
                 RawAttributes = null;
-                SharedFormulaMaster = false;
+                Shared = null;
+                HasFormula = false;
+                Results = null;
             }
         }
 
@@ -56,6 +64,8 @@ namespace SheetStream
                 if (_streamedRows)
                     throw new InvalidOperationException($"Worksheet '{Name}' already streams rows through Row(). A sheet uses either Row() streaming or Cells[...] random access, not both.");
                 EnsureNotSealed();
+                if (_templateSource != null && !_editMode)
+                    throw new InvalidOperationException($"Worksheet '{Name}' was opened with Worksheets.Open, which streams whole rows: each row written with Row() replaces the row of the workbook. To read or change single cells, open the sheet with Worksheets.Edit(\"{Name}\") instead.");
                 _buffer ??= new SortedDictionary<int, SortedDictionary<int, BufferedCell>>();
                 return _cells ??= new CellCollection(this);
             }
@@ -97,15 +107,45 @@ namespace SheetStream
 
         /// <summary>
         /// Returns the cell for a content change (value or formula), creating it if needed. A loaded cell drops
-        /// its original XML, since the caller's content replaces it; the master cell of a shared formula is
-        /// refused because its dependents would lose their formula.
+        /// its original XML, since the caller's content replaces it. When it holds the text of a formula that was filled
+        /// down, the cells that share it get the formula themselves first.
         /// </summary>
         internal BufferedCell GetBufferedCellForContentChange(int row, int column)
         {
+            if (_headersSettled) RefuseSettledHeader(row, column);
+            if (_resultRanges != null) LeaveResultRange(row, column);
             var cell = GetBufferedCell(row, column, true);
-            if (cell.SharedFormulaMaster) ThrowSharedFormulaMaster(row, column);
+            if (cell.Shared != null && cell.Formula != null) WriteOutSharedFormula(cell.Shared);
             cell.DiscardRaw();
             return cell;
+        }
+
+        /// <summary>
+        /// Before a cell's content changes: refuses one that only shows part of an array formula's result, because Excel
+        /// would put the result back, and empties those cells when the formula itself goes, because nothing fills them any more.
+        /// </summary>
+        private void LeaveResultRange(int row, int column)
+        {
+            for (var i = _resultRanges!.Count - 1; i >= 0; i--)
+            {
+                var (formulaRow, formulaColumn, range) = _resultRanges[i];
+                if (row < range.FromRow || row > range.ToRow || column < range.FromColumn || column > range.ToColumn) continue;
+                if (row != formulaRow || column != formulaColumn)
+                    throw new InvalidOperationException($"Cell {CellReference.ToA1(row, column)} on sheet '{Name}' shows part of the result of the array formula in {CellReference.ToA1(formulaRow, formulaColumn)}, which fills {range}. Excel would overwrite the change. Change {CellReference.ToA1(formulaRow, formulaColumn)} instead; that empties the rest of the range.");
+                _resultRanges.RemoveAt(i);
+                foreach (var rowPair in _buffer!)
+                {
+                    if (rowPair.Key < range.FromRow) continue;
+                    if (rowPair.Key > range.ToRow) break;
+                    foreach (var cellPair in rowPair.Value)
+                    {
+                        if (cellPair.Key < range.FromColumn || cellPair.Key > range.ToColumn || (rowPair.Key == row && cellPair.Key == column)) continue;
+                        cellPair.Value.DiscardRaw();
+                        cellPair.Value.Value = null;
+                        cellPair.Value.Formula = null;
+                    }
+                }
+            }
         }
 
         /// <summary>Removes a cell from the buffer entirely (no value, no style, no formula).</summary>
@@ -113,16 +153,15 @@ namespace SheetStream
         {
             EnsureNotSealed();
             if (_buffer == null || !_buffer.TryGetValue(row, out var cols) || !cols.TryGetValue(column, out var cell)) return;
-            if (cell.SharedFormulaMaster) ThrowSharedFormulaMaster(row, column);
+            if (_headersSettled) RefuseSettledHeader(row, column);
+            if (_resultRanges != null) LeaveResultRange(row, column);
+            if (cell.Shared != null && cell.Formula != null) WriteOutSharedFormula(cell.Shared);
             cols.Remove(column);
             _dimensionKnown = false;
             // Keep the row entry when it carries original row attributes (height, hidden): an empty <row> still
             // needs to be written for them. Otherwise an empty row would only add noise to the file.
             if (cols.Count == 0 && (_rowAttributes == null || !_rowAttributes.ContainsKey(row))) _buffer.Remove(row);
         }
-
-        private void ThrowSharedFormulaMaster(int row, int column)
-            => throw new NotSupportedException($"Cell {CellReference.ToA1(row, column)} on sheet '{Name}' holds the master copy of a shared formula; the cells that share it only point at it, so changing or clearing it would leave them without a formula. Change it in Excel, or set the formula of every cell in the shared range explicitly.");
 
         /// <summary>Snapshot of the buffered cells in row then column order, as handles.</summary>
         internal List<ExcelCell> SnapshotBufferedCells()
@@ -159,7 +198,6 @@ namespace SheetStream
         private void FlushBuffer()
         {
             if (_buffer == null) return;
-            if (_editMode) PrepareEditedHeaders();
             foreach (var rowPair in _buffer)
             {
                 List<RawAttribute>? rowAttributes = null;
@@ -313,12 +351,13 @@ namespace SheetStream
 
         /// <summary>
         /// A formula such as "SUM(A1:A10)" (leading "=" optional). Setting it clears the value. On an edited
-        /// workbook, the formula text stored in the file; a cell that shares another cell's formula reports
-        /// null because the text lives in the master cell.
+        /// workbook, the formula of the file; a cell whose formula was filled down from another reports it as it reads
+        /// in its own place, as Excel shows it. It is null for a cell without a formula, and in the rare case that
+        /// the text is not known, see <see cref="HasFormula"/>.
         /// </summary>
         public string? Formula
         {
-            get => _sheet.GetBufferedCell(Row, Column, false)?.Formula;
+            get => _sheet.GetBufferedCell(Row, Column, false) is Worksheet.BufferedCell cell ? cell.Formula ?? cell.Shared?.At(Row, Column) : null;
             set
             {
                 if (value != null) FormulaText.EnsureWellFormed(value, nameof(value));
@@ -327,6 +366,12 @@ namespace SheetStream
                 c.Value = null;
             }
         }
+
+        /// <summary>
+        /// True when the cell holds a formula. Ask this before you overwrite numbers in a workbook you did not make:
+        /// <see cref="Value"/> of such a cell is only the result Excel stored last.
+        /// </summary>
+        public bool HasFormula => _sheet.GetBufferedCell(Row, Column, false) is Worksheet.BufferedCell cell && (cell.Formula != null || cell.HasFormula);
 
         /// <summary>Removes the cell altogether: value, formula and style. Nothing is written for it.</summary>
         public void Clear() => _sheet.RemoveBufferedCell(Row, Column);

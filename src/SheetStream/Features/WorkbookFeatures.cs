@@ -19,24 +19,90 @@ namespace SheetStream
     }
 
     /// <summary>Document properties shown in File, Info and written to <c>docProps/core.xml</c> / <c>app.xml</c>.</summary>
+    /// <remarks>
+    /// A workbook filled from a template or opened with <c>Edit</c> keeps the properties it has, so setting one there throws
+    /// <see cref="NotSupportedException"/>.
+    /// </remarks>
     public sealed class WorkbookProperties
     {
+        private readonly Workbook? _workbook;
+
+        /// <summary>Creates properties that belong to no workbook. Set the ones of a workbook through <see cref="Workbook.Properties"/>.</summary>
+        public WorkbookProperties()
+        {
+        }
+
+        internal WorkbookProperties(Workbook workbook)
+        {
+            _workbook = workbook;
+        }
+
+        private void EnsureOwn() => _workbook?.EnsureNotTemplate("Document properties");
+
+        private string? _title;
+
         /// <summary>Title.</summary>
-        public string? Title { get; set; }
+        public string? Title
+        {
+            get => _title;
+            set { EnsureOwn(); _title = value; }
+        }
+        private string? _subject;
+
         /// <summary>Subject.</summary>
-        public string? Subject { get; set; }
+        public string? Subject
+        {
+            get => _subject;
+            set { EnsureOwn(); _subject = value; }
+        }
+        private string? _author;
+
         /// <summary>Author (creator).</summary>
-        public string? Author { get; set; }
+        public string? Author
+        {
+            get => _author;
+            set { EnsureOwn(); _author = value; }
+        }
+        private string? _keywords;
+
         /// <summary>Keywords / tags.</summary>
-        public string? Keywords { get; set; }
+        public string? Keywords
+        {
+            get => _keywords;
+            set { EnsureOwn(); _keywords = value; }
+        }
+        private string? _description;
+
         /// <summary>Comments / description.</summary>
-        public string? Description { get; set; }
+        public string? Description
+        {
+            get => _description;
+            set { EnsureOwn(); _description = value; }
+        }
+        private string? _category;
+
         /// <summary>Category.</summary>
-        public string? Category { get; set; }
+        public string? Category
+        {
+            get => _category;
+            set { EnsureOwn(); _category = value; }
+        }
+        private string? _company;
+
         /// <summary>Company.</summary>
-        public string? Company { get; set; }
+        public string? Company
+        {
+            get => _company;
+            set { EnsureOwn(); _company = value; }
+        }
+        private DateTime? _created;
+
         /// <summary>Creation time; defaults to the moment the package is saved.</summary>
-        public DateTime? Created { get; set; }
+        public DateTime? Created
+        {
+            get => _created;
+            set { EnsureOwn(); _created = value; }
+        }
 
         /// <summary>Writes <c>docProps/core.xml</c> (Dublin Core metadata).</summary>
         internal void WriteCore(XmlWriter w, DateTime savedUtc)
@@ -114,8 +180,11 @@ namespace SheetStream
     {
         private readonly List<DefinedName> _names = new List<DefinedName>();
 
-        internal DefinedNameCollection()
+        private readonly Workbook _workbook;
+
+        internal DefinedNameCollection(Workbook workbook)
         {
+            _workbook = workbook;
         }
 
         /// <inheritdoc />
@@ -131,10 +200,12 @@ namespace SheetStream
         /// </summary>
         public DefinedName Add(string name, string refersTo, Worksheet? scope = null, bool hidden = false)
         {
+            _workbook.EnsureNotTemplate("Defined names");
             if (string.IsNullOrWhiteSpace(name)) throw new ArgumentException("Name cannot be empty.", nameof(name));
             if (name.StartsWith("_xlnm.", StringComparison.OrdinalIgnoreCase))
                 throw new ArgumentException("Built-in names (_xlnm.*) are managed by SheetStream; use PageSetup for print areas and titles.", nameof(name));
-            ExcelTable.ValidateName(name); // Same lexical rules as table names.
+            ExcelTable.ValidateName(name, "Defined name"); // Same lexical rules as table names.
+            if (_workbook.HasTable(name)) throw new ArgumentException($"'{name}' is already the name of a table in this workbook, and Excel does not allow both.", nameof(name));
             foreach (var n in _names)
                 if (string.Equals(n.Name, name, StringComparison.OrdinalIgnoreCase) && n.Scope == scope)
                     throw new ArgumentException($"The name '{name}' is already defined in this scope.", nameof(name));
@@ -154,6 +225,7 @@ namespace SheetStream
                 formula = RangeReference.Parse(formula).ToAbsolute(scope.Name);
             }
             FormulaText.EnsureWellFormed(formula, nameof(refersTo));
+            FormulaText.EnsureFits(formula, FormulaText.MaxNameLength, nameof(refersTo));
             // Anything else (a constant such as 0.07, or a calculation) is kept as written.
             var dn = new DefinedName(name, formula, scope, hidden);
             _names.Add(dn);

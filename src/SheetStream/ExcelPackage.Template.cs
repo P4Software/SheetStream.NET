@@ -32,7 +32,7 @@ namespace SheetStream
         public static ExcelPackage OpenTemplate(string templatePath, string outputPath, PackageOptions? options = null)
         {
             if (string.IsNullOrWhiteSpace(templatePath)) throw new ArgumentException("Template path cannot be empty.", nameof(templatePath));
-            if (string.Equals(Path.GetFullPath(templatePath), Path.GetFullPath(outputPath), StringComparison.OrdinalIgnoreCase))
+            if (FilePaths.AreSame(templatePath, outputPath))
                 throw new ArgumentException("The output must be a different file from the template, so the template is never overwritten.", nameof(outputPath));
             TemplateSource source;
             using (var input = new FileStream(templatePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
@@ -83,6 +83,18 @@ namespace SheetStream
             return package;
         }
 
+        /// <summary>
+        /// Opens a template file and writes the filled copy to <paramref name="output"/>, such as a web response buffered in a
+        /// <see cref="MemoryStream"/>. The copy of an Excel template (<c>.xltx</c>, <c>.xltm</c>) is an ordinary workbook.
+        /// </summary>
+        public static ExcelPackage OpenTemplate(string templatePath, Stream output, bool leaveOpen = false, PackageOptions? options = null)
+        {
+            if (string.IsNullOrWhiteSpace(templatePath)) throw new ArgumentException("Template path cannot be empty.", nameof(templatePath));
+            if (output == null) throw new ArgumentNullException(nameof(output));
+            using (var template = new FileStream(templatePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                return OpenTemplate(template, output, leaveOpen, options);
+        }
+
         /// <summary>Shared by <c>OpenTemplate</c> and <c>Edit</c> from stream to stream.</summary>
         private static ExcelPackage OpenStreams(Stream template, Stream output, string outputParameter, bool leaveOpen, PackageOptions? options)
         {
@@ -115,12 +127,13 @@ namespace SheetStream
         private void SaveTemplate(TemplateSource template)
         {
             if (Workbook.DefinedNames.Count > 0 || Workbook.Protection != null)
-                throw new NotSupportedException("Defined names and workbook protection come from the template. Add them to the template in Excel.");
+                throw new NotSupportedException("Defined names and workbook protection cannot be added to a workbook that is opened with Edit or OpenTemplate. Add them to the file in Excel first.");
 
             Workbook.Worksheets.SealAll();
 
             var written = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var tableBands = new Dictionary<string, (int First, int Last)>(StringComparer.OrdinalIgnoreCase);
+            var stretched = new Dictionary<string, RangeStretch>(StringComparer.OrdinalIgnoreCase);      // By sheet name.
+            var stretchedTables = new Dictionary<string, RangeStretch>(StringComparer.OrdinalIgnoreCase); // By table part.
             var renamedTables = new Dictionary<string, TemplateTable>(StringComparer.OrdinalIgnoreCase);
             var columns = Workbook.TemplateColumns!;
             using (var archive = template.OpenArchive())
@@ -128,9 +141,12 @@ namespace SheetStream
                 foreach (var sheet in Workbook.Worksheets)
                 {
                     written.Add(sheet.TemplatePart!);
-                    if (sheet.WrittenBand is (int, int) band)
+                    if (sheet.Stretch is RangeStretch stretch)
+                    {
+                        stretched[sheet.Name] = stretch;
                         foreach (var rel in template.ReadRelationships(archive, sheet.TemplatePart!, "/table"))
-                            tableBands[rel.Target] = band;
+                            stretchedTables[rel.Target] = stretch;
+                    }
                     if (sheet.TemplateTables != null)
                         foreach (var table in sheet.TemplateTables)
                             if (table.Changed) renamedTables[table.Part] = table;
@@ -144,14 +160,14 @@ namespace SheetStream
                     written.Add(template.SharedStringsPart);
                 }
 
-                using (var r = template.OpenRequiredXml(archive, template.StylesPart!))
-                using (var w = OpenPart(template.StylesPart!))
+                using (var r = template.OpenStyles(archive))
+                using (var w = OpenPart(template.StylesPart))
                     Workbook.Styles.WriteMerged(r, w);
-                written.Add(template.StylesPart!);
+                written.Add(template.StylesPart);
 
                 using (var r = template.OpenRequiredXml(archive, template.WorkbookPart))
                 using (var w = OpenPart(template.WorkbookPart))
-                    WriteTemplateWorkbook(r, w, formula => columns.Follow(formula, "(defined name)"));
+                    WriteTemplateWorkbook(r, w, (name, formula) => columns.Follow(StretchName(name, formula, stretched), "(defined name)"));
                 written.Add(template.WorkbookPart);
 
                 // The calculation chain lists formula cells in evaluation order; after filling it is stale, and a
@@ -159,18 +175,20 @@ namespace SheetStream
                 var workbookRels = TemplateSource.RelsPartOf(template.WorkbookPart);
                 using (var r = template.OpenRequiredXml(archive, workbookRels))
                 using (var w = OpenPart(workbookRels))
-                    CopyWithout(r, w, x => x.LocalName == "Relationship" && (x.GetAttribute("Type") ?? "").EndsWith("/calcChain", StringComparison.Ordinal));
+                    CopyWithout(r, w, x => x.LocalName == "Relationship" && (x.GetAttribute("Type") ?? "").EndsWith("/calcChain", StringComparison.Ordinal),
+                        append: template.StylesMissing ? AddStylesRelationship : (Action<XmlWriter>?)null);
                 written.Add(workbookRels);
 
                 using (var r = template.OpenRequiredXml(archive, "[Content_Types].xml"))
                 using (var w = OpenPart("[Content_Types].xml"))
                     CopyWithout(r, w, x => x.LocalName == "Override" && template.CalcChainPart != null
                         && string.Equals((x.GetAttribute("PartName") ?? "").TrimStart('/'), template.CalcChainPart, StringComparison.OrdinalIgnoreCase),
-                        RewriteWorkbookType);
+                        RewriteWorkbookType,
+                        template.StylesMissing ? w2 => AddStylesType(w2, template.StylesPart) : (Action<XmlWriter>?)null);
                 written.Add("[Content_Types].xml");
                 if (template.CalcChainPart != null) written.Add(template.CalcChainPart);
 
-                var tableParts = new HashSet<string>(tableBands.Keys, StringComparer.OrdinalIgnoreCase);
+                var tableParts = new HashSet<string>(stretchedTables.Keys, StringComparer.OrdinalIgnoreCase);
                 tableParts.UnionWith(renamedTables.Keys);
                 if (columns.HasRenames)
                 {
@@ -193,14 +211,18 @@ namespace SheetStream
                     }
                 }
 
+                // Tables and everything that is copied as it is share one limit, see below.
+                var remaining = template.Limits.MaxStreamedPartBytes;
                 foreach (var part in tableParts)
                 {
+                    remaining -= ZipDirectory.Find(archive, part)?.Length ?? 0;
+                    if (remaining < 0) ThrowTooMuchCopied(part);
                     using (var r = template.OpenXml(archive, part))
                     {
                         if (r == null) continue;
                         renamedTables.TryGetValue(part, out var renamed);
                         using (var w = OpenPart(part))
-                            CopyTable(r, w, tableBands.TryGetValue(part, out var band) ? band : ((int, int)?)null, renamed, formula => columns.Follow(formula, "(table)"));
+                            CopyTable(r, w, stretchedTables.TryGetValue(part, out var stretch) ? stretch : null, renamed, formula => columns.Follow(formula, "(table)"));
                     }
                     written.Add(part);
                 }
@@ -210,7 +232,7 @@ namespace SheetStream
                 // directory can point thousands of names at one compressed block, which would otherwise make
                 // a file of a few hundred kilobytes unpack and repack for hours.
                 var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                var remaining = template.Limits.MaxStreamedPartBytes;
+                var charts = stretched.Count > 0 ? ChartParts(template, archive) : null;
                 foreach (var entry in archive.Entries)
                 {
                     var name = entry.FullName;
@@ -218,8 +240,22 @@ namespace SheetStream
                     if (!TemplateSource.IsWritablePartName(name))
                         throw new InvalidDataException($"The workbook contains a part whose name is not a valid part name ('{(name.Length > 60 ? name.Substring(0, 60) + "..." : name)}'). The file is damaged or not a genuine workbook.");
                     if (!names.Add(name))
-                        throw new InvalidDataException($"The workbook contains more than one part named '{name}'. The file is damaged or not a genuine workbook.");
+                        throw new InvalidDataException($"The workbook contains more than one part named '{Reading.ReadContext.Describe(name)}'. The file is damaged or not a genuine workbook.");
                     if (written.Contains(name)) continue;
+                    if (charts != null && charts.Contains(name))
+                    {
+                        remaining -= entry.Length;
+                        if (remaining < 0) ThrowTooMuchCopied(name);
+                        using (var r = template.OpenRequiredXml(archive, name))
+                        using (var w = OpenPart(name))
+                        {
+                            w.WriteStartDocument(true);
+                            XmlCopy.MoveToRoot(r);
+                            XmlCopy.CopySubtree(r, w, formula: f => RangeStretch.References(f, sheet => stretched.TryGetValue(sheet, out var s) ? s : null, (s, range) => s.Rule(range), singleCells: true));
+                            w.WriteEndDocument();
+                        }
+                        continue;
+                    }
                     using (var source = entry.Open()) remaining -= WriteRawPart(name, source, remaining);
                 }
             }
@@ -237,7 +273,7 @@ namespace SheetStream
         private long WriteRawPart(string entryName, Stream source, long maxBytes)
         {
             if (_openPart != null) throw new InvalidOperationException($"Cannot write part '{entryName}' while another part is still being written.");
-            var entry = _archive!.CreateEntry(entryName, Options.CompressionLevel);
+            var entry = CreateEntry(entryName, Options.CompressionLevel);
             using (var target = entry.Open())
             {
                 var buffer = new byte[81920];
@@ -246,19 +282,48 @@ namespace SheetStream
                 while ((read = source.Read(buffer, 0, buffer.Length)) > 0)
                 {
                     total += read;
-                    if (total > maxBytes)
-                        throw new InvalidDataException($"The parts of the workbook that are copied unchanged unpack to more than {Workbook.Template!.Limits.MaxStreamedPartBytes:N0} bytes in all (reached in '{entryName}'). The file is damaged or was built to waste processing time. If it is genuine, raise ReaderOptions.MaxStreamedPartBytes.");
+                    if (total > maxBytes) ThrowTooMuchCopied(entryName);
                     target.Write(buffer, 0, read);
                 }
                 return total;
             }
         }
 
+        private void ThrowTooMuchCopied(string part)
+            => throw new InvalidDataException($"The parts of the workbook that are copied unchanged unpack to more than {Workbook.Template!.Limits.MaxStreamedPartBytes:N0} bytes in all (reached in '{Reading.ReadContext.Describe(part)}'). The file is damaged or was built to waste processing time. If it is genuine, raise ReaderOptions.MaxStreamedPartBytes.");
+
+        /// <summary>The parts that hold charts, by the type the file declares for them.</summary>
+        private static HashSet<string> ChartParts(TemplateSource template, ZipArchive archive)
+        {
+            var parts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            using (var r = template.OpenRequiredXml(archive, "[Content_Types].xml"))
+                while (r.Read())
+                    if (r.NodeType == XmlNodeType.Element && r.LocalName == "Override"
+                        && r.GetAttribute("ContentType") == "application/vnd.openxmlformats-officedocument.drawingml.chart+xml")
+                    {
+                        var part = (r.GetAttribute("PartName") ?? "").TrimStart('/');
+                        template.Budget.ChargeText(part);
+                        parts.Add(part);
+                    }
+            return parts;
+        }
+
+        /// <summary>A defined name over the data of a filled sheet follows it down, and so do the print area and the range of a filter.</summary>
+        private static string StretchName(string name, string reference, Dictionary<string, RangeStretch> stretched)
+        {
+            if (stretched.Count == 0) return reference;
+            RangeStretch? Find(string sheet) => stretched.TryGetValue(sheet, out var s) ? s : null;
+            return name == "_xlnm.Print_Area" || name == "_xlnm._FilterDatabase"
+                ? RangeStretch.References(reference, Find, (s, range) => s.Table(range), singleCells: false)
+                : name.StartsWith("_xlnm.", StringComparison.Ordinal) ? reference
+                : RangeStretch.References(reference, Find, (s, range) => s.Rule(range), singleCells: false);
+        }
+
         /// <summary>
         /// Copies <c>workbook.xml</c>, setting <c>fullCalcOnLoad</c> so template formulas that read the new rows
         /// (totals, lookups) show correct values the moment the file opens.
         /// </summary>
-        private static void WriteTemplateWorkbook(XmlReader r, XmlWriter w, Func<string, string> formula)
+        private static void WriteTemplateWorkbook(XmlReader r, XmlWriter w, Func<string, string, string> nameFormula)
         {
             // Elements that follow calcPr in CT_Workbook; a missing calcPr is inserted before the first of them.
             var afterCalc = new HashSet<string> { "oleSize", "customWorkbookViews", "pivotCaches", "smartTagPr", "smartTagTypes", "webPublishing", "fileRecoveryPr", "webPublishObjects", "extLst" };
@@ -291,7 +356,20 @@ namespace SheetStream
                     WriteCalcPr(w);
                     wroteCalc = true;
                 }
-                XmlCopy.CopySubtree(r, w, formula: formula);
+                if (r.LocalName == "definedNames" && !r.IsEmptyElement)
+                {
+                    XmlCopy.CopyStartElement(r, w);
+                    r.Read();
+                    while (!r.EOF && !(r.NodeType == XmlNodeType.EndElement && r.Depth == 1))
+                    {
+                        var name = r.NodeType == XmlNodeType.Element ? r.GetAttribute("name") ?? "" : "";
+                        XmlCopy.CopySubtree(r, w, formula: formula => nameFormula(name, formula));
+                    }
+                    w.WriteEndElement();
+                    r.Read();
+                    continue;
+                }
+                XmlCopy.CopySubtree(r, w);
             }
             if (!wroteCalc) WriteCalcPr(w);
             w.WriteEndElement();
@@ -313,7 +391,7 @@ namespace SheetStream
                 : value;
 
         /// <summary>Copies a whole XML part, leaving out the elements <paramref name="drop"/> selects.</summary>
-        private static void CopyWithout(XmlReader r, XmlWriter w, Func<XmlReader, bool> drop, XmlCopy.AttributeRewriter? rewrite = null)
+        private static void CopyWithout(XmlReader r, XmlWriter w, Func<XmlReader, bool> drop, XmlCopy.AttributeRewriter? rewrite = null, Action<XmlWriter>? append = null)
         {
             w.WriteStartDocument(true);
             XmlCopy.MoveToRoot(r);
@@ -321,8 +399,36 @@ namespace SheetStream
             // says it is, and copying "nothing" would leave a document without a root element.
             if (drop(r))
                 throw new InvalidDataException($"A part of the workbook starts with a '{r.LocalName}' element where its container element belongs. The file is damaged.");
-            XmlCopy.CopySubtree(r, w, rewrite, drop);
+            if (append == null) XmlCopy.CopySubtree(r, w, rewrite, drop);
+            else if (r.IsEmptyElement) throw new InvalidDataException($"A part of the workbook holds an empty '{r.LocalName}' element. The file is damaged.");
+            else
+            {
+                XmlCopy.CopyStartElement(r, w, rewrite);
+                r.Read();
+                while (!r.EOF && !(r.NodeType == XmlNodeType.EndElement && r.Depth == 0)) XmlCopy.CopySubtree(r, w, rewrite, drop);
+                append(w);
+                w.WriteEndElement();
+            }
             w.WriteEndDocument();
+        }
+
+        // For a file without a styles part (see TemplateSource.StylesMissing): the copy has one, so it must be listed.
+        private void AddStylesRelationship(XmlWriter w)
+        {
+            const string Namespace = "http://schemas.openxmlformats.org/package/2006/relationships";
+            w.WriteStartElement("Relationship", Namespace);
+            w.WriteAttributeString("Id", "sheetStreamStyles");
+            w.WriteAttributeString("Type", OpenXmlNamespaces.Relationships + "/styles");
+            w.WriteAttributeString("Target", "/" + Workbook.Template!.StylesPart);
+            w.WriteEndElement();
+        }
+
+        private static void AddStylesType(XmlWriter w, string part)
+        {
+            w.WriteStartElement("Override", "http://schemas.openxmlformats.org/package/2006/content-types");
+            w.WriteAttributeString("PartName", "/" + part);
+            w.WriteAttributeString("ContentType", "application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml");
+            w.WriteEndElement();
         }
 
         /// <summary>True when a formula in the part uses a table column that got another name.</summary>
@@ -345,7 +451,7 @@ namespace SheetStream
         /// Copies a table part, stretching its range and filter over the rows written below its header and giving the
         /// columns the names their header cells have now.
         /// </summary>
-        private static void CopyTable(XmlReader r, XmlWriter w, (int First, int Last)? rows, TemplateTable? renamed, Func<string, string> formula)
+        private static void CopyTable(XmlReader r, XmlWriter w, RangeStretch? rows, TemplateTable? renamed, Func<string, string> formula)
         {
             w.WriteStartDocument(true);
             XmlCopy.MoveToRoot(r);
@@ -354,7 +460,7 @@ namespace SheetStream
             var stretch = rows != null && !hasTotals;
             var column = 0;
             XmlCopy.CopySubtree(r, w, (element, attribute, value) =>
-                stretch && attribute == "ref" && (element == "table" || element == "autoFilter") ? Worksheet.ExtendTemplateRange(element, "ref", value, rows!.Value)
+                stretch && attribute == "ref" && (element == "table" || element == "autoFilter") ? RangeStretch.Each(value, rows!.Table)
                 : renamed != null && element == "tableColumn" && attribute == "name" ? XmlTextUtil.Sanitize(renamed.NameOf(column++))
                 : value, formula: formula);
             w.WriteEndDocument();

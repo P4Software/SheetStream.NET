@@ -29,6 +29,10 @@
     <Compile Include="..\Shared\HostileWorkbooks.cs" Link="HostileWorkbooks.cs" />
     <!-- The recorded outcome of every hostile file through every entry point; see HostileWorkbookTests. -->
     <EmbeddedResource Include="HostileWorkbookOutcomes.txt" LogicalName="HostileWorkbookOutcomes.txt" />
+    <EmbeddedResource Include="ExcelNumberFormats.txt" LogicalName="ExcelNumberFormats.txt" />
+    <EmbeddedResource Include="ExcelFilledFormulas.txt" LogicalName="ExcelFilledFormulas.txt" />
+    <EmbeddedResource Include="ExcelFormulaResults.txt" LogicalName="ExcelFormulaResults.txt" />
+    <EmbeddedResource Include="ExcelTemplate.xlsx" LogicalName="ExcelTemplate.xlsx" />
     <!-- Workbooks written by Excel, with what Excel says each cell holds. Copied beside the tests because the
          release build maps source paths, so the tests cannot find them from their own file location. -->
     <None Include="..\corpus\excel\*" Link="corpus\excel\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />

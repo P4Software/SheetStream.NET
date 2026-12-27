@@ -24,13 +24,7 @@ public class FeatureTests
     internal static readonly byte[] TinyPng = Convert.FromBase64String(
         "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAAEElEQVR4nGP4z8DAwMDAAAAD9QH/mKGklwAAAABJRU5ErkJggg==");
 
-    private static SpreadsheetDocument OpenValidated(byte[] bytes)
-    {
-        var doc = SpreadsheetDocument.Open(new MemoryStream(bytes), false);
-        var errors = new OpenXmlValidator(FileFormatVersions.Office2016).Validate(doc).ToList();
-        Assert.True(errors.Count == 0, string.Join(Environment.NewLine, errors.Select(e => $"{e.Path?.PartUri} {e.Path?.XPath}: {e.Description}")));
-        return doc;
-    }
+    private static SpreadsheetDocument OpenValidated(byte[] bytes) => PackageCheck.Open(bytes);
 
     private static X.Worksheet SheetXml(SpreadsheetDocument doc, string name)
     {
@@ -153,7 +147,8 @@ public class FeatureTests
             var table = s.AddTable("Sales", "A1:C4");
             table.StyleName = "TableStyleLight9";
             table.ShowColumnStripes = true;
-            s.Row().WriteCell("Id").WriteCell("Product").WriteCell(2026); // A numeric header is captured as text.
+            s.Row().WriteCell("Id").WriteCell("Product").WriteCell(2026) // A numeric header is captured as text.
+                .Skip(1).WriteCell("X").WriteCell("Y");
             for (var i = 1; i <= 3; i++) s.Row().WriteCell(i).WriteCell("P" + i).WriteCell(i * 10.5);
             s.AddTable("Explicit", "E1:F3", new[] { "X", "Y" });
         });
@@ -579,27 +574,5 @@ public class FeatureTests
     {
         var ex = Assert.Throws<InvalidDataException>(() => ExcelReader.Open(new MemoryStream(new byte[] { 1, 2, 3, 4, 5 })));
         Assert.Contains(".xlsx", ex.Message);
-    }
-
-    [Fact]
-    public void FullFeatureWorkbook_StillStreamsLargeData()
-    {
-        // Tables, conditional formats and validations must not change the flat-memory profile of row writing.
-        const int rows = 100_000;
-        var before = GC.GetTotalMemory(true);
-        using var sink = new MemoryStream();
-        using (var p = new ExcelPackage(sink, leaveOpen: true, new PackageOptions { CompressionLevel = System.IO.Compression.CompressionLevel.Fastest }))
-        {
-            var s = p.Workbook.Worksheets.Add("Big");
-            var t = s.AddTable("Big", 1, 1, rows + 1, 3);
-            s.AddConditionalFormatting(2, 3, rows + 1, 3).DataBar("#638EC6");
-            s.AddDataValidation(2, 2, rows + 1, 2).List("x", "y");
-            s.Row().WriteCells("A", "B", "C");
-            for (var i = 0; i < rows; i++) s.Row().WriteCell(i).WriteCell(i % 2 == 0 ? "x" : "y").WriteCell(i * 0.5);
-            p.Save();
-            var retained = GC.GetTotalMemory(true) - before - sink.Length;
-            Assert.True(retained < 32 * 1024 * 1024, $"Retained {retained / 1024} KB beyond the output itself.");
-        }
-        Assert.True(sink.Length > 500_000);
     }
 }

@@ -83,38 +83,38 @@ index: column far past the last one | template: fill rows | Reads
 index: column far past the last one | template: read a style | Reads
 index: negative row number | edit: change a cell | Refused
 index: negative row number | edit: save untouched | Reads
-index: negative row number | reader: data table | Reads
+index: negative row number | reader: data table | Refused
 index: negative row number | reader: hyperlinks | Reads
 index: negative row number | reader: merged ranges | Reads
-index: negative row number | reader: rows | Reads
-index: negative row number | reader: rows, async | Reads
+index: negative row number | reader: rows | Refused
+index: negative row number | reader: rows, async | Refused
 index: negative row number | template: fill rows | Refused
 index: negative row number | template: read a style | Refused
 index: row number at the top of the integer range | edit: change a cell | Refused
 index: row number at the top of the integer range | edit: save untouched | Reads
-index: row number at the top of the integer range | reader: data table | Reads
+index: row number at the top of the integer range | reader: data table | Refused
 index: row number at the top of the integer range | reader: hyperlinks | Reads
 index: row number at the top of the integer range | reader: merged ranges | Reads
-index: row number at the top of the integer range | reader: rows | Reads
-index: row number at the top of the integer range | reader: rows, async | Reads
+index: row number at the top of the integer range | reader: rows | Refused
+index: row number at the top of the integer range | reader: rows, async | Refused
 index: row number at the top of the integer range | template: fill rows | Refused
 index: row number at the top of the integer range | template: read a style | Refused
 index: row number zero | edit: change a cell | Refused
 index: row number zero | edit: save untouched | Reads
-index: row number zero | reader: data table | Reads
+index: row number zero | reader: data table | Refused
 index: row number zero | reader: hyperlinks | Reads
 index: row number zero | reader: merged ranges | Reads
-index: row number zero | reader: rows | Reads
-index: row number zero | reader: rows, async | Reads
+index: row number zero | reader: rows | Refused
+index: row number zero | reader: rows, async | Refused
 index: row number zero | template: fill rows | Refused
 index: row number zero | template: read a style | Refused
-index: shared string far past the last one | edit: change a cell | Reads
+index: shared string far past the last one | edit: change a cell | Refused
 index: shared string far past the last one | edit: save untouched | Reads
-index: shared string far past the last one | reader: data table | Reads
+index: shared string far past the last one | reader: data table | Refused
 index: shared string far past the last one | reader: hyperlinks | Reads
 index: shared string far past the last one | reader: merged ranges | Reads
-index: shared string far past the last one | reader: rows | Reads
-index: shared string far past the last one | reader: rows, async | Reads
+index: shared string far past the last one | reader: rows | Refused
+index: shared string far past the last one | reader: rows, async | Refused
 index: shared string far past the last one | template: fill rows | Reads
 index: shared string far past the last one | template: read a style | Reads
 index: style far past the last one | edit: change a cell | Refused
@@ -191,7 +191,7 @@ many: empty cells without references in one row | template: fill rows | Reads
 many: empty cells without references in one row | template: read a style | Reads
 many: empty rows with attributes | edit: change a cell | Refused
 many: empty rows with attributes | edit: save untouched | Reads
-many: empty rows with attributes | reader: data table | Refused
+many: empty rows with attributes | reader: data table | Reads
 many: empty rows with attributes | reader: hyperlinks | Reads
 many: empty rows with attributes | reader: merged ranges | Reads
 many: empty rows with attributes | reader: rows | Reads
@@ -317,11 +317,11 @@ names: distinct attributes on many cells | template: fill rows | Refused
 names: distinct attributes on many cells | template: read a style | Refused
 names: distinct elements after the rows | edit: change a cell | Refused
 names: distinct elements after the rows | edit: save untouched | Reads
-names: distinct elements after the rows | reader: data table | Refused
+names: distinct elements after the rows | reader: data table | Reads
 names: distinct elements after the rows | reader: hyperlinks | Refused
 names: distinct elements after the rows | reader: merged ranges | Refused
-names: distinct elements after the rows | reader: rows | Refused
-names: distinct elements after the rows | reader: rows, async | Refused
+names: distinct elements after the rows | reader: rows | Reads
+names: distinct elements after the rows | reader: rows, async | Reads
 names: distinct elements after the rows | template: fill rows | Refused
 names: distinct elements after the rows | template: read a style | Refused
 names: distinct elements in the rows | edit: change a cell | Refused
@@ -353,11 +353,11 @@ names: distinct prefixes | template: fill rows | Refused
 names: distinct prefixes | template: read a style | Refused
 nesting: after the rows | edit: change a cell | Refused
 nesting: after the rows | edit: save untouched | Reads
-nesting: after the rows | reader: data table | Refused
+nesting: after the rows | reader: data table | Reads
 nesting: after the rows | reader: hyperlinks | Refused
 nesting: after the rows | reader: merged ranges | Refused
-nesting: after the rows | reader: rows | Refused
-nesting: after the rows | reader: rows, async | Refused
+nesting: after the rows | reader: rows | Reads
+nesting: after the rows | reader: rows, async | Reads
 nesting: after the rows | template: fill rows | Refused
 nesting: after the rows | template: read a style | Refused
 nesting: before the rows | edit: change a cell | Refused
@@ -470,11 +470,11 @@ sheet: long row attribute | template: fill rows | Refused
 sheet: long row attribute | template: read a style | Refused
 sheet: long text after the rows | edit: change a cell | Refused
 sheet: long text after the rows | edit: save untouched | Reads
-sheet: long text after the rows | reader: data table | Refused
+sheet: long text after the rows | reader: data table | Reads
 sheet: long text after the rows | reader: hyperlinks | Refused
 sheet: long text after the rows | reader: merged ranges | Refused
-sheet: long text after the rows | reader: rows | Refused
-sheet: long text after the rows | reader: rows, async | Refused
+sheet: long text after the rows | reader: rows | Reads
+sheet: long text after the rows | reader: rows, async | Reads
 sheet: long text after the rows | template: fill rows | Refused
 sheet: long text after the rows | template: read a style | Refused
 sheet: long text before the rows | edit: change a cell | Refused
@@ -533,20 +533,20 @@ structure: styles that are an empty element | template: fill rows | Refused
 structure: styles that are an empty element | template: read a style | Refused
 structure: two sheets with one name | edit: change a cell | Refused
 structure: two sheets with one name | edit: save untouched | Refused
-structure: two sheets with one name | reader: data table | Reads
-structure: two sheets with one name | reader: hyperlinks | Reads
-structure: two sheets with one name | reader: merged ranges | Reads
-structure: two sheets with one name | reader: rows | Reads
-structure: two sheets with one name | reader: rows, async | Reads
+structure: two sheets with one name | reader: data table | Refused
+structure: two sheets with one name | reader: hyperlinks | Refused
+structure: two sheets with one name | reader: merged ranges | Refused
+structure: two sheets with one name | reader: rows | Refused
+structure: two sheets with one name | reader: rows, async | Refused
 structure: two sheets with one name | template: fill rows | Refused
 structure: two sheets with one name | template: read a style | Refused
 structure: workbook that is an empty element | edit: change a cell | No such sheet
 structure: workbook that is an empty element | edit: save untouched | Refused
-structure: workbook that is an empty element | reader: data table | No such sheet
-structure: workbook that is an empty element | reader: hyperlinks | No such sheet
-structure: workbook that is an empty element | reader: merged ranges | No such sheet
-structure: workbook that is an empty element | reader: rows | Reads
-structure: workbook that is an empty element | reader: rows, async | Reads
+structure: workbook that is an empty element | reader: data table | Refused
+structure: workbook that is an empty element | reader: hyperlinks | Refused
+structure: workbook that is an empty element | reader: merged ranges | Refused
+structure: workbook that is an empty element | reader: rows | Refused
+structure: workbook that is an empty element | reader: rows, async | Refused
 structure: workbook that is an empty element | template: fill rows | No such sheet
 structure: workbook that is an empty element | template: read a style | No such sheet
 time: one long number format used by many cell formats | edit: change a cell | Refused

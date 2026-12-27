@@ -48,13 +48,7 @@ public class EditTests
         });
     }
 
-    private static SpreadsheetDocument OpenValidated(byte[] bytes)
-    {
-        var doc = SpreadsheetDocument.Open(new MemoryStream(bytes), false);
-        var errors = new OpenXmlValidator(FileFormatVersions.Office2016).Validate(doc).ToList();
-        Assert.True(errors.Count == 0, string.Join(Environment.NewLine, errors.Select(e => $"{e.Path?.PartUri} {e.Path?.XPath}: {e.Description}")));
-        return doc;
-    }
+    private static SpreadsheetDocument OpenValidated(byte[] bytes) => PackageCheck.Open(bytes);
 
     private static byte[] EditBytes(byte[] input, Action<ExcelPackage> edit, PackageOptions? options = null)
     {
@@ -369,7 +363,7 @@ public class EditTests
     }
 
     [Fact]
-    public void Edit_SharedFormulas_RoundTripAndRefuseEditingTheMaster()
+    public void Edit_SharedFormulas_AreReportedAndRoundTrip()
     {
         // Excel writes a formula filled down as one master with the text and dependents that point at it.
         var plain = ExcelPackage.CreateBytes(wb =>
@@ -392,11 +386,10 @@ public class EditTests
         {
             var s = p.Workbook.Worksheets.Edit("S");
             Assert.Equal("A2*2", s.Cells["B2"].Formula);
-            Assert.Null(s.Cells["B3"].Formula);           // A dependent has no text of its own.
+            Assert.Equal("A3*2", s.Cells["B3"].Formula);  // The file has no text for it, only where it comes from.
+            Assert.True(s.Cells["B3"].HasFormula);
+            Assert.False(s.Cells["A3"].HasFormula);
             Assert.Equal(8.0, s.Cells["B3"].Value);
-            var ex = Assert.Throws<NotSupportedException>(() => s.Cells["B2"].Value = 1);
-            Assert.Contains("B2", ex.Message);
-            Assert.Throws<NotSupportedException>(() => s.Cells["B2"].Clear());
             s.Cells["B2"].Style = p.Workbook.Styles.Create(o => o.Font.Bold = true); // Style changes are fine.
             s.Cells["A3"].Value = 40;                                                 // So is editing elsewhere.
         });

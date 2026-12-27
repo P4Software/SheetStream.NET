@@ -83,6 +83,9 @@ namespace SheetStream
             if (!output.CanWrite) throw new ArgumentException("The output stream must be writable.", nameof(output));
             _leaveOpen = leaveOpen;
             Options = options ?? PackageOptions.Default;
+#if !NET8_0_OR_GREATER
+            if (!output.CanSeek) output = new ForwardOnlyStream(output);
+#endif
             _archive = new ZipArchive(output, ZipArchiveMode.Create, leaveOpen: true);
             Workbook = new Workbook(this);
         }
@@ -91,12 +94,16 @@ namespace SheetStream
         /// Creates a package that writes a workbook to <paramref name="path"/>. The workbook is built in a
         /// temporary file in the same folder and takes the place of any existing file at
         /// <paramref name="path"/> when <see cref="Save"/> completes. Until then, and if the package is
-        /// disposed without saving, whatever was at <paramref name="path"/> is untouched.
+        /// disposed without saving, whatever was at <paramref name="path"/> is untouched. The extension decides the kind of
+        /// file: with <c>.xltx</c> it is an Excel template.
         /// </summary>
         public static ExcelPackage Create(string path, PackageOptions? options = null)
         {
             if (string.IsNullOrWhiteSpace(path)) throw new ArgumentException("Path cannot be empty.", nameof(path));
-            return ToFile(Path.GetFullPath(path), options, null);
+            var package = ToFile(Path.GetFullPath(path), options, null);
+            var type = WorkbookTypeFor(Path.GetExtension(path).ToLowerInvariant());
+            if (type != null) package._workbookType = _ => type;
+            return package;
         }
 
         /// <summary>
@@ -109,10 +116,14 @@ namespace SheetStream
             // The temporary file lives in the same folder so the final swap is a rename on the same volume. Its
             // name is short and does not build on the target's, so a target close to the path length limit
             // still works.
-            var temp = Path.Combine(Path.GetDirectoryName(target) ?? "", "~ss" + Guid.NewGuid().ToString("N").Substring(0, 12) + ".tmp");
+            var folder = Path.GetDirectoryName(target);
+            if (!string.IsNullOrEmpty(folder) && !Directory.Exists(folder))
+                throw new DirectoryNotFoundException($"The folder of '{target}' does not exist. Create it first.");
+            var temp = Path.Combine(folder ?? "", "~ss" + Guid.NewGuid().ToString("N").Substring(0, 12) + ".tmp");
             var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1 << 16);
             try
             {
+                FilePaths.CopyPermissions(target, temp);
                 var package = new ExcelPackage(stream, leaveOpen: false, options);
                 package._pendingTarget = target;
                 package._pendingTemp = temp;
@@ -222,6 +233,7 @@ namespace SheetStream
             ThrowIfFailed("This package cannot be saved");
             if (!_written)
             {
+                EnsureASheetIsVisible(); // Before anything is written, so the caller can put it right and save again.
                 try
                 {
                     SaveCore();
@@ -253,6 +265,11 @@ namespace SheetStream
             _failed = true;
         }
 
+        internal void ThrowIfDisposed()
+        {
+            if (_disposed) throw new ObjectDisposedException(nameof(ExcelPackage));
+        }
+
         /// <summary>Throws when an earlier failure left the package unusable. <paramref name="refusal"/> says what is refused.</summary>
         internal void ThrowIfFailed(string refusal)
         {
@@ -261,6 +278,14 @@ namespace SheetStream
                 ? "the source workbook could not be read, or a sheet could not be written. The exception thrown then says why."
                 : _failure.Message;
             throw new InvalidOperationException($"{refusal}, because an earlier step failed: {reason} Nothing was written to the target. Start again with a new package.", _failure);
+        }
+
+        private void EnsureASheetIsVisible()
+        {
+            if (Workbook.Template != null || Workbook.Worksheets.Count == 0) return;
+            foreach (var sheet in Workbook.Worksheets)
+                if (sheet.Visibility == SheetVisibility.Visible) return;
+            throw new InvalidOperationException("At least one worksheet must stay visible; Excel cannot open a workbook whose sheets are all hidden. Make one visible and call Save again.");
         }
 
         private void SaveCore()
@@ -272,11 +297,7 @@ namespace SheetStream
                 return;
             }
 
-            // Excel refuses a workbook without sheets, and one whose sheets are all hidden.
-            if (Workbook.Worksheets.Count == 0) Workbook.Worksheets.Add("Sheet1");
-            var anyVisible = false;
-            foreach (var sheet in Workbook.Worksheets) anyVisible |= sheet.Visibility == SheetVisibility.Visible;
-            if (!anyVisible) throw new InvalidOperationException("At least one worksheet must stay visible; Excel cannot open a workbook whose sheets are all hidden.");
+            if (Workbook.Worksheets.Count == 0) Workbook.Worksheets.Add("Sheet1"); // Excel refuses a workbook without sheets.
 
             Workbook.Worksheets.SealAll();
 
@@ -331,6 +352,16 @@ namespace SheetStream
             catch (Exception ex) when (!(ex is OutOfMemoryException)) { }
         }
 
+        private readonly HashSet<string> _entryNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>Adds a part to the output. Every part goes through here, so none can be written twice.</summary>
+        private ZipArchiveEntry CreateEntry(string name, CompressionLevel level)
+        {
+            if (!_entryNames.Add(name))
+                throw new InvalidDataException($"Part '{Reading.ReadContext.Describe(name)}' would be written twice. The workbook this one is based on is damaged.");
+            return _archive!.CreateEntry(name, level);
+        }
+
         /// <summary>
         /// Creates a zip entry and returns an <see cref="XmlWriter"/> positioned at its start. Only one part
         /// may be open at a time; disposing the writer closes the entry.
@@ -340,7 +371,7 @@ namespace SheetStream
             if (_archive == null) throw new ObjectDisposedException(nameof(ExcelPackage));
             if (_openPart != null) throw new InvalidOperationException($"Cannot open part '{entryName}' while another part is still being written.");
 
-            var entry = _archive.CreateEntry(entryName, Options.CompressionLevel);
+            var entry = CreateEntry(entryName, Options.CompressionLevel);
             // One buffer for every part: only one part is open at a time. See PartStream for why it is not a BufferedStream.
             _partBuffer ??= new byte[Math.Max(Options.BufferSize, MinPartBuffer)];
             var stream = new PartStream(entry.Open(), _partBuffer);
@@ -385,7 +416,7 @@ namespace SheetStream
             if (_archive == null) throw new ObjectDisposedException(nameof(ExcelPackage));
             if (_openPart != null) throw new InvalidOperationException($"Cannot write part '{entryName}' while another part is still being written.");
             var isImage = entryName.EndsWith(".png", StringComparison.OrdinalIgnoreCase) || entryName.EndsWith(".jpeg", StringComparison.OrdinalIgnoreCase) || entryName.EndsWith(".gif", StringComparison.OrdinalIgnoreCase);
-            var entry = _archive.CreateEntry(entryName, isImage ? CompressionLevel.NoCompression : Options.CompressionLevel);
+            var entry = CreateEntry(entryName, isImage ? CompressionLevel.NoCompression : Options.CompressionLevel);
             using (var stream = entry.Open()) stream.Write(data, 0, data.Length);
         }
 
@@ -558,7 +589,7 @@ namespace SheetStream
                 w.WriteEndElement();
             }
 
-            WriteOverride(w, "/xl/workbook.xml", OpenXmlNamespaces.CtWorkbook);
+            WriteOverride(w, "/xl/workbook.xml", _workbookType?.Invoke(OpenXmlNamespaces.CtWorkbook) ?? OpenXmlNamespaces.CtWorkbook);
             foreach (var sheet in Workbook.Worksheets)
                 WriteOverride(w, "/xl/worksheets/sheet" + sheet.Index.ToString(CultureInfo.InvariantCulture) + ".xml", OpenXmlNamespaces.CtWorksheet);
             WriteOverride(w, "/xl/styles.xml", OpenXmlNamespaces.CtStyles);

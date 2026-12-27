@@ -17,6 +17,9 @@ updates:
     ignore:
       # EPPlus 5+ requires a commercial licence; the benchmarks deliberately compare against 4.5.3.3 (LGPL).
       - dependency-name: EPPlus
+      # The analyzer and the source generator are built against the oldest compiler they must load in. A newer version here
+      # would raise the minimum Visual Studio and SDK of everybody who installs the package.
+      - dependency-name: "Microsoft.CodeAnalysis*"
     groups:
       test-and-tooling:
         patterns: ["*"]

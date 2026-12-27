@@ -24,15 +24,18 @@ sheet.Cells[next, 2].Value = DateTime.Today;
 package.Save();                                                   // Replaces budget.xlsx atomically
 ```
 
-Three ways to open:
+Ways to open:
 
 | Call | Writes to |
 |---|---|
 | `ExcelPackage.Edit("in.xlsx", "out.xlsx")` | A new file; the input is never touched. The output appears when `Save()` completes |
 | `ExcelPackage.Edit("book.xlsx")` | The same file. The copy is built next to it as a temporary file and swapped in only when `Save()` succeeds |
+| `ExcelPackage.Edit("in.xlsx", outputStream)` | A stream, such as a download |
 | `ExcelPackage.Edit(inputStream, outputStream)` | A different stream, for workbooks your application keeps somewhere other than disk (blob storage, a database). Passing the same stream twice throws an `ArgumentException` |
 
 In every form, nothing is committed without `Save()`. If your code throws half-way, or you forget the call, a file target is left exactly as it was and the temporary file is removed; the same holds when saving itself throws. A stream target cannot be undone, so one that was not saved holds an incomplete file: discard it.
+
+If someone else changes `book.xlsx` between opening and saving, the in-place `Save()` throws an `IOException` and leaves their version alone. Set `PackageOptions.OverwriteChangedFile = true` to replace it anyway.
 
 When you write to a new path, the extension decides the file type, so an `.xlsm` without macros can be saved as `.xlsx`. One that has macros cannot, and throws an `ArgumentException`. Editing in place or from stream to stream keeps the type.
 
@@ -44,13 +47,15 @@ The whole workbook is re-written:
 - Every other part is copied byte for byte, unless you rename a table column (see below): sheets you did not open, charts, pictures, tables, comments, defined names, print settings, document properties.
 - Shared strings and styles are merged: the file's own entries keep their indexes, anything new is appended.
 - The calculation chain is dropped and the workbook is set to recalculate on open, so formulas that read the cells you changed show correct values the moment Excel opens the file. SheetStream has no calculation engine; `Value` on a formula cell returns the result cached in the file.
+- **Until Excel has opened and saved the file, those cached results are the old ones.** Change `B2` and a cell with `=B2*2` still holds the result for the old `B2`. Excel shows the right value at once, but a program that reads the file without calculating (`ExcelReader`, pandas, previews, some PDF converters) sees the old one. If such a program comes next, write the results yourself as values.
 
 ## Reading and changing cells
 
 | | |
 |---|---|
 | `sheet.Cells["B4"].Value` | The stored value: `string`, `double`, `bool`, `DateTime` (numbers with a date format), `TimeSpan` (elapsed-time formats), `ExcelErrorValue`, or `null`. A formula cell returns its cached result |
-| `sheet.Cells["B4"].Formula` | The formula text without `=`, or `null` |
+| `sheet.Cells["B4"].Formula` | The formula text without `=`, or `null`. Cells a formula was filled down to report their own |
+| `sheet.Cells["B4"].HasFormula` | True for every cell with a formula, also one whose text `Formula` cannot give |
 | `sheet.Cells["B4"].Style` | A `CellStyle` referencing the format the cell has in the file. Assign it to another cell to copy the look, or `sheet.TemplateStyle("B4")` for a cell you did not load |
 | `sheet.Cells["B4"].Value = x` | Replaces the content, keeps the style. `null` empties the cell but keeps its format |
 | `sheet.Cells["B4"].Clear()` | Removes the cell: value, formula and style |
@@ -61,6 +66,19 @@ New styles come from `package.Workbook.Styles.Create(...)` as usual; they are ap
 
 Rows appended below the original last row extend a table whose last row was the data's last row (and its filter), the same stretching template mode does. Nothing else moves.
 
+## Several sheets
+
+`package.Workbook.SheetNames` lists the sheets. Every sheet you open with `Worksheets.Edit` stays open, for reading and writing, until `Save()`:
+
+```csharp
+var prices = package.Workbook.Worksheets.Edit("Prices");
+var orders = package.Workbook.Worksheets.Edit("Orders");
+orders.Cells["C2"].Value = prices.Cells["B7"].Value;
+prices.Cells["D7"].Value = "used";
+```
+
+All of them are in memory at the same time.
+
 ## Tables: changing a header renames the column
 
 The header cell of a table is the name of its column. Change the cell and SheetStream renames the column and every formula that uses it, as Excel does:
@@ -70,7 +88,7 @@ var stock = package.Workbook.Worksheets.Edit("Stock");
 stock.Cells["B3"].Value = "On hand";      // =SUM(Stock[Qty]) becomes =SUM(Stock[On hand]), on every sheet
 ```
 
-- **Open the table's sheet first.** Opening a sheet writes the previous one, and a written sheet cannot be changed. If one of its formulas uses the old name, an `InvalidOperationException` names that sheet.
+- Edited sheets can be opened in any order. A sheet of the same package that is filled with `Row()` is written at once: if one of its formulas uses the old name and it was written first, an `InvalidOperationException` names it, so rename before you fill.
 - A header must be text. A number or a date you assign is stored as the text it shows; a formula is refused.
 - A header cannot be empty, longer than 255 characters, or the same as another header of the table. That throws an `InvalidOperationException` when the sheet is written, because Excel could not open the file.
 - Column names inside text, as in `INDIRECT("Stock[Qty]")`, and in VBA code are not changed.
@@ -79,8 +97,9 @@ stock.Cells["B3"].Value = "On hand";      // =SUM(Stock[Qty]) becomes =SUM(Stock
 
 - **Size.** Editing holds the sheet in memory. A sheet with more than `PackageOptions.MaxEditableCells` cells (default 200,000) is refused with an `InvalidDataException` before anything is loaded; the rest of the package is unaffected, so you can still edit smaller sheets of the same file. For big sheets, fill a copy with [templates](templates.md) or write it from scratch with `Row()` streaming.
 - **Workbooks from people you do not know.** `Edit` applies the same limits as `ExcelReader` to the workbook it loads, through `PackageOptions.SourceLimits`, so an uploaded file cannot exhaust memory: see [Reading workbooks](reading-workbooks.md#files-from-people-you-do-not-know). A file that goes over a limit, or is damaged, ends in `InvalidDataException`, `XmlException`, `FormatException` or `OverflowException`. The packed file itself is held in memory while the package is open, so cap the upload size as you would for any upload.
-- **Layout comes from the file.** Column widths, frozen panes, merges, validation, conditional formatting, hyperlinks, comments, charts and protection cannot be added to an edited sheet; change them in Excel. New sheets cannot be added either.
-- **Shared formulas.** Excel stores a formula filled down a column once, in a master cell the others point at. Changing or clearing that master cell throws `NotSupportedException` naming the cell, because the dependent cells would be left without a formula. Changing a dependent, or only the master's style, is fine. A dependent reports `Formula == null` (its text lives in the master).
+- **Layout comes from the file.** Column widths, frozen panes, merges, validation, conditional formatting, hyperlinks, comments, charts, page setup, visibility and protection cannot be changed on an edited sheet, and throw `NotSupportedException`; change them in Excel. New sheets cannot be added either.
+- **Array formulas.** A cell that shows part of the result of an array formula cannot be changed on its own, as in Excel. Changing the cell that holds the formula empties the rest of its range.
+- **Chart sheets and Strict workbooks.** A sheet that is only a chart cannot be opened, and a workbook saved as "Strict Open XML Spreadsheet" is refused: save it as an ordinary Excel workbook first.
 - **Dates in 1904-system workbooks** are read and written with the shifted epoch; everything else about the date system is left as it was.
 - **Defined names and workbook protection** cannot be added from code to an edited workbook (they are copied from the file).
 

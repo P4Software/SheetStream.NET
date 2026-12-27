@@ -5,6 +5,7 @@ using System.IO.Compression;
 using System.Text;
 using System.Xml;
 using SheetStream.Internal;
+using SheetStream.Reading;
 using SheetStream.Styles;
 
 namespace SheetStream
@@ -33,20 +34,64 @@ namespace SheetStream
         /// </summary>
         public int ReplacedTemplateRows { get; private set; }
 
+        // Blocks of rows the caller wrote without a gap, and where the data starts in them.
+        private List<(int First, int Last)>? _writtenRuns;
+        private List<int>? _loadedFrom;
+        private int? _firstDataRow;
+
         /// <summary>
-        /// First and last rows written by the caller, or null when none were written. Template ranges (tables,
-        /// filters, validations, conditional formats) are stretched over this band. An edited sheet rewrites
-        /// every row, so there the band is only the rows appended below the original last row: a table that
-        /// ended on the last row grows over them, and nothing else moves.
+        /// On a sheet of a template: the first row of the data, when SheetStream cannot tell. Validations, conditional formats and
+        /// named ranges that cover this row are stretched down to the last row you write. Needed only for a sheet without a table where
+        /// title rows, headers and data are written one directly below the other; a table, a gap or a <c>LoadFrom...</c> call show where the data starts.
         /// </summary>
-        internal (int First, int Last)? WrittenBand
+        /// <example><code>sheet.FirstDataRow = 5;</code></example>
+        public int? FirstDataRow
+        {
+            get => _firstDataRow;
+            set
+            {
+                EnsureNotSealed();
+                if (_templateSource == null || _editMode) throw new InvalidOperationException("FirstDataRow is for sheets of a template, opened with Worksheets.Open.");
+                if (value.HasValue) ValidateRow(value.Value, nameof(value));
+                _firstDataRow = value;
+            }
+        }
+
+        /// <summary>Notes the first data row of a loaded collection.</summary>
+        private void NoteDataStart(int row)
+        {
+            if (_templateSource == null) return;
+            _loadedFrom ??= new List<int>();
+            if (_loadedFrom.Count == 0 || row != CurrentRow + 1) _loadedFrom.Add(row); // The next batch of the same data starts nothing.
+        }
+
+        private void NoteWrittenRow(int row)
+        {
+            _writtenRuns ??= new List<(int, int)>();
+            var last = _writtenRuns.Count - 1;
+            if (last >= 0 && _writtenRuns[last].Last == row - 1) _writtenRuns[last] = (_writtenRuns[last].First, row);
+            else _writtenRuns.Add((row, row));
+        }
+
+        /// <summary>
+        /// How the ranges of the sheet follow the rows that were written, or null when none do. An edited sheet rewrites every row, so
+        /// there only the rows appended below the original last row count: a table that ended on the last row grows over them.
+        /// </summary>
+        internal RangeStretch? Stretch
         {
             get
             {
-                if (_editMode) return _editedLastRow > 0 && CurrentRow > _editedLastRow ? (_editedLastRow + 1, CurrentRow) : ((int, int)?)null;
-                return _firstWrittenRow == 0 ? ((int, int)?)null : (_firstWrittenRow, CurrentRow);
+                if (_stretch != null) return _stretch;
+                if (_editMode)
+                {
+                    if (_editedLastRow == 0 || CurrentRow <= _editedLastRow) return null;
+                    return _stretch = new RangeStretch(new List<(int, int)> { (_editedLastRow + 1, CurrentRow) }, null, null, null);
+                }
+                return _writtenRuns == null ? null : _stretch = new RangeStretch(_writtenRuns, _firstDataRow, _loadedFrom, _templateTables);
             }
         }
+
+        private RangeStretch? _stretch; // Asked for only once the last row is written.
 
         /// <summary>
         /// Releases the AutoFit spill file and the template reader of a sheet that will never be sealed,
@@ -71,7 +116,7 @@ namespace SheetStream
 
         /// <summary>
         /// After the caller's row: when it replaced the header row of a table, settles the column names. An edited sheet
-        /// does this before its first row is written (see <see cref="PrepareEditedHeaders"/>).
+        /// does this before its first row is written (see <see cref="SettleEditedHeaders"/>).
         /// </summary>
         private void CompleteTemplateHeaders()
         {
@@ -91,7 +136,7 @@ namespace SheetStream
             TemplatePart = part;
             _templateArchive = source.OpenArchive();
             _templateReader = source.OpenXml(_templateArchive, part)
-                ?? throw new System.IO.InvalidDataException($"The workbook lists sheet '{Name}' but has no part '{part}' for it. The file is damaged.");
+                ?? throw new System.IO.InvalidDataException($"The workbook lists sheet '{ReadContext.Describe(Name)}' but has no part '{ReadContext.Describe(part)}' for it. The file is damaged.");
         }
 
         /// <summary>
@@ -259,6 +304,7 @@ namespace SheetStream
         private void MergeTemplateRowsBefore(int index)
         {
             if (_firstWrittenRow == 0) _firstWrittenRow = index;
+            if (!_editMode) NoteWrittenRow(index);
             while (_templateRowAhead.HasValue && _templateRowAhead.Value <= index)
             {
                 var r = _templateReader!;
@@ -267,7 +313,7 @@ namespace SheetStream
                 {
                     // Copied as XML without looking at its cells, so formulas must not treat it as known.
                     RecordUnknownRow(_templateRowAhead.Value);
-                    XmlCopy.CopySubtree(r, _part, formula: FollowTemplateFormula);
+                    CopyTemplateRow(r);
                 }
                 else if (SkipTemplateRow(r)) ReplacedTemplateRows++;
                 ParkOnNextTemplateRow();
@@ -278,7 +324,7 @@ namespace SheetStream
         /// Skips the template row the reader is on and reports whether it held any value or formula. Formatted
         /// but empty rows (the styled first data row of a typical template) are expected to be replaced.
         /// </summary>
-        private static bool SkipTemplateRow(XmlReader r)
+        private bool SkipTemplateRow(XmlReader r)
         {
             if (r.IsEmptyElement)
             {
@@ -288,12 +334,89 @@ namespace SheetStream
             var hasContent = false;
             using (var sub = r.ReadSubtree())
             {
+                var column = 0;
+                (string Index, int LastRow)? shared = null;
                 while (sub.Read())
-                    if (sub.NodeType == XmlNodeType.Element && (sub.LocalName == "v" || sub.LocalName == "f" || sub.LocalName == "is"))
-                        hasContent = true;
+                {
+                    if (sub.NodeType == XmlNodeType.Text && shared is (string, int) formula)
+                    {
+                        // The cells below that share this formula need it written out, see CopyTemplateRow.
+                        var text = sub.Value;
+                        _templateSource!.Budget.ChargeText(text);
+                        _lostFormulas ??= new Dictionary<string, (string, int, int, int)>(StringComparer.Ordinal);
+                        _lostFormulas[formula.Index] = (text, _templateRowAhead!.Value, column, formula.LastRow);
+                    }
+                    shared = null;
+                    if (sub.NodeType != XmlNodeType.Element) continue;
+                    if (sub.LocalName == "c") column = ColumnOfTemplateCell(sub, column);
+                    else if (sub.LocalName == "v" || sub.LocalName == "f" || sub.LocalName == "is") hasContent = true;
+                    if (sub.LocalName == "f" && sub.GetAttribute("t") == "shared" && RangeReference.TryParse(sub.GetAttribute("ref"), out var range)
+                        && range.ToRow > _templateRowAhead!.Value) shared = (sub.GetAttribute("si") ?? "", range.ToRow);
+                }
             }
             r.Read(); // ReadSubtree leaves the parent on the row's end tag.
             return hasContent;
+        }
+
+        private static int ColumnOfTemplateCell(XmlReader r, int previous)
+            => RangeReference.TryParse(r.GetAttribute("r"), out var cell) ? cell.FromColumn : previous + 1;
+
+        // Formulas that were filled down from a cell the caller's row replaced: text and cell by shared index, and the last row that uses them.
+        private Dictionary<string, (string Text, int Row, int Column, int LastRow)>? _lostFormulas;
+
+        /// <summary>
+        /// Copies a template row that is kept. Its cells may share a formula whose text was in a row that is replaced by now;
+        /// without the text Excel cannot open the file, so each of them gets the formula written out for its own place.
+        /// </summary>
+        private void CopyTemplateRow(XmlReader r)
+        {
+            if (_lostFormulas != null)
+            {
+                var last = 0;
+                foreach (var formula in _lostFormulas.Values) if (formula.LastRow > last) last = formula.LastRow;
+                if (last < _templateRowAhead!.Value) _lostFormulas = null;
+            }
+            if (_lostFormulas == null || r.IsEmptyElement)
+            {
+                XmlCopy.CopySubtree(r, _part, formula: FollowTemplateFormula);
+                return;
+            }
+
+            var row = _templateRowAhead!.Value;
+            var rowDepth = r.Depth;
+            var column = 0;
+            XmlCopy.CopyStartElement(r, _part);
+            r.Read();
+            while (!r.EOF && !(r.NodeType == XmlNodeType.EndElement && r.Depth == rowDepth))
+            {
+                if (r.NodeType != XmlNodeType.Element || r.LocalName != "c") { XmlCopy.CopySubtree(r, _part, formula: FollowTemplateFormula); continue; }
+                column = ColumnOfTemplateCell(r, column);
+                if (XmlCopy.CopyStartElement(r, _part)) { r.Read(); continue; }
+                r.Read();
+                while (!r.EOF && !(r.NodeType == XmlNodeType.EndElement && r.Depth == rowDepth + 1))
+                {
+                    if (r.NodeType == XmlNodeType.Element && r.LocalName == "f" && r.GetAttribute("t") == "shared")
+                    {
+                        var index = r.GetAttribute("si") ?? "";
+                        if (r.GetAttribute("ref") != null) _lostFormulas.Remove(index); // The number is used again for another formula.
+                        else if (_lostFormulas.TryGetValue(index, out var lost))
+                        {
+                            var text = FormulaShift.TryShift(lost.Text, row - lost.Row, column - lost.Column)
+                                ?? throw new NotSupportedException($"Row {lost.Row} on sheet '{Name}' was replaced, and its cell {CellReference.ToA1(lost.Row, lost.Column)} holds the formula that {CellReference.ToA1(row, column)} was filled down from ({ReadContext.Describe(lost.Text)}). SheetStream cannot work out how it reads there. Write row {row} as well, or enter the formula in the template cell by cell.");
+                            _part.WriteStartElement("f", OpenXmlNamespaces.Main);
+                            XmlTextUtil.WriteText(_part, FollowTemplateFormula(text));
+                            _part.WriteEndElement();
+                            r.Skip();
+                            continue;
+                        }
+                    }
+                    XmlCopy.CopySubtree(r, _part, formula: FollowTemplateFormula);
+                }
+                _part.WriteEndElement();
+                r.Read();
+            }
+            _part.WriteEndElement();
+            r.Read();
         }
 
         /// <summary>
@@ -305,58 +428,38 @@ namespace SheetStream
         {
             if (_tables.Count + _pictures.Count + _charts.Count + _comments.Count + _validations.Count + _conditionalFormats.Count + _hyperlinks.Count + _merges.Count > 0
                 || _protection != null || _autoFilterRelative != null)
-                throw new NotSupportedException($"Sheet '{Name}' fills a template, so its tables, rules, validations, links, comments, merges and protection come from the template. Add them to the template in Excel instead.");
+                throw new NotSupportedException($"Tables, rules, validations, links, comments, merges and protection cannot be added to sheet '{Name}', because it was opened from an existing file and keeps the ones it has. Add them to the file in Excel first.");
 
             var r = _templateReader!;
             while (_templateRowAhead.HasValue)
             {
                 _templateLastRow = _templateRowAhead.Value;
-                if (_templateRowAhead.Value > CurrentRow) XmlCopy.CopySubtree(r, _part, formula: FollowTemplateFormula);
+                if (_templateRowAhead.Value > CurrentRow) CopyTemplateRow(r);
                 else r.Skip(); // Unreachable in practice: rows at or above CurrentRow were merged already.
                 ParkOnNextTemplateRow();
             }
             _part.WriteEndElement(); // sheetData
 
-            var band = WrittenBand;
-            XmlCopy.AttributeRewriter? extend = band == null ? null : (element, attribute, value) => ExtendTemplateRange(element, attribute, value, band.Value);
+            var stretch = Stretch;
+            XmlCopy.AttributeRewriter? extend = null;
+            Func<string, string>? sqref = null;
+            if (stretch != null)
+            {
+                sqref = text => RangeStretch.Each(text, stretch.Rule);
+                extend = (element, attribute, value) =>
+                    element == "autoFilter" && attribute == "ref" ? RangeStretch.Each(value, stretch.Table)
+                    : (element == "conditionalFormatting" || element == "dataValidation") && attribute == "sqref" ? sqref(value)
+                    : value;
+            }
             while (!r.EOF && !(r.NodeType == XmlNodeType.EndElement && r.Depth == 0))
             {
-                if (r.NodeType == XmlNodeType.Element) XmlCopy.CopySubtree(r, _part, extend, formula: FollowTemplateFormula);
+                if (r.NodeType == XmlNodeType.Element) XmlCopy.CopySubtree(r, _part, extend, formula: FollowTemplateFormula, sqref: sqref);
                 else { XmlCopy.CopyNode(r, _part); r.Read(); }
             }
             _part.WriteEndElement(); // worksheet
             _part.WriteEndDocument();
             _templateReader!.Dispose();
             _templateArchive!.Dispose();
-        }
-
-        /// <summary>
-        /// Stretches a template range over the rows written by the caller. A range is extended when it covers
-        /// the first written row (validations, conditional formats) or sits directly above it (a filter or
-        /// table header), and ends before the last written row.
-        /// </summary>
-        internal static string? ExtendTemplateRange(string element, string attribute, string value, (int First, int Last) band)
-        {
-            var isFilter = element == "autoFilter" && attribute == "ref";
-            var isSqref = (element == "conditionalFormatting" || element == "dataValidation") && attribute == "sqref";
-            var isTable = element == "table" && attribute == "ref";
-            if (!isFilter && !isSqref && !isTable) return value;
-
-            var parts = value.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
-            var sb = new StringBuilder();
-            foreach (var part in parts)
-            {
-                if (sb.Length > 0) sb.Append(' ');
-                // Whole columns, names and anything else that is not a plain range: leave alone.
-                if (!RangeReference.TryParse(part, out var range)) { sb.Append(part); continue; }
-                var covers = isSqref
-                    ? range.FromRow <= band.First && range.ToRow >= band.First
-                    : range.FromRow < band.First && range.ToRow >= band.First - 1;
-                if (covers && range.ToRow < band.Last)
-                    range = new RangeReference(range.FromRow, range.FromColumn, band.Last, range.ToColumn);
-                sb.Append(range.ToString());
-            }
-            return sb.ToString();
         }
     }
 }

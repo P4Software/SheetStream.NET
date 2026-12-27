@@ -9,7 +9,8 @@ namespace SheetStream.Analyzers
 {
     /// <summary>
     /// Warns at design time about code that breaks SheetStream's streaming rules and would throw at run time:
-    /// SS0001 (layout after rows), SS0002 (Row() mixed with Cells[]) and SS0003 (rows not ascending). The three
+    /// SS0001 (layout after rows), SS0002 (Row() mixed with Cells[]), SS0003 (rows not ascending) and SS0005 (a row writer
+    /// used after the next row was started, which does not throw but writes into the wrong row). The
     /// rules share one walk over each method body because they all need the same thing, the list of worksheet
     /// member accesses grouped by the variable that holds the sheet.
     /// </summary>
@@ -18,7 +19,7 @@ namespace SheetStream.Analyzers
     {
         /// <inheritdoc />
         public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics
-            => ImmutableArray.Create(Rules.LayoutAfterRows, Rules.RowAndCellsMixed, Rules.RowsMustAscend);
+            => ImmutableArray.Create(Rules.LayoutAfterRows, Rules.RowAndCellsMixed, Rules.RowsMustAscend, Rules.StaleRowWriter);
 
         /// <inheritdoc />
         public override void Initialize(AnalysisContext context)
@@ -71,6 +72,9 @@ namespace SheetStream.Analyzers
                     context.CancellationToken.ThrowIfCancellationRequested();
                     switch (operation)
                     {
+                        case IVariableDeclaratorOperation declarator:
+                            CollectAutoFitInInitializer(declarator, symbols, usages);
+                            break;
                         case IInvocationOperation invocation:
                             CollectInvocation(invocation, symbols, usages);
                             break;
@@ -80,8 +84,7 @@ namespace SheetStream.Analyzers
                         case IAssignmentOperation assignment:
                             // A variable that is re-pointed inside the method may hold a different sheet later on,
                             // so nothing can be said about ordering on it. Track and skip it.
-                            var target = WorksheetSymbols.ResolveReceiver(assignment.Target);
-                            if (target != null) reassigned.Add(target);
+                            AddReassigned(assignment.Target, reassigned);
                             break;
                         case IArgumentOperation argument when argument.Parameter != null && argument.Parameter.RefKind != RefKind.None:
                             var byRef = WorksheetSymbols.ResolveReceiver(argument.Value);
@@ -94,6 +97,7 @@ namespace SheetStream.Analyzers
                 }
             }
             if (usages.Count == 0) return;
+            ReportStaleRowWriters(context, usages, reassigned);
 
             // Group by the variable holding the sheet; every rule is about one sheet at a time.
             var byReceiver = new Dictionary<ISymbol, List<Usage>>(SymbolEqualityComparer.Default);
@@ -110,6 +114,75 @@ namespace SheetStream.Analyzers
                 ReportRowAndCellsMixed(context, pair.Value);
                 ReportRowsMustAscend(context, pair.Value);
             }
+        }
+
+        private static void AddReassigned(IOperation target, HashSet<ISymbol> reassigned)
+        {
+            if (target is ITupleOperation tuple) // (a, b) = (b, a)
+            {
+                foreach (var element in tuple.Elements) AddReassigned(element, reassigned);
+                return;
+            }
+            var symbol = WorksheetSymbols.ResolveReceiver(target);
+            if (symbol != null) reassigned.Add(symbol);
+        }
+
+        /// <summary><c>var sheet = workbook.Worksheets.Add("Orders").AutoFitColumns();</c> defers the header of <c>sheet</c>.</summary>
+        private static void CollectAutoFitInInitializer(IVariableDeclaratorOperation declarator, WorksheetSymbols symbols, List<Usage> usages)
+        {
+            var value = declarator.GetVariableInitializer()?.Value;
+            while (value is IConversionOperation conversion) value = conversion.Operand;
+            for (; value is IInvocationOperation call; value = call.Instance)
+                if (symbols.ClassifyMethod(call.TargetMethod) == UsageKind.AutoFit)
+                    usages.Add(new Usage(UsageKind.AutoFit, declarator.Symbol, declarator, declarator.Syntax, "AutoFitColumns()", null));
+        }
+
+        /// <summary>
+        /// SS0005: a variable that holds the writer of one row is written to after another row of the same sheet was started.
+        /// Row() hands out one writer per sheet, so the cells land in the later row.
+        /// </summary>
+        private static void ReportStaleRowWriters(OperationBlockAnalysisContext context, List<Usage> usages, HashSet<ISymbol> reassigned)
+        {
+            foreach (var block in context.OperationBlocks)
+            {
+                foreach (var operation in block.DescendantsAndSelf())
+                {
+                    if (!(operation is IInvocationOperation write) || !(write.Instance is ILocalReferenceOperation reference)) continue;
+                    if (!write.TargetMethod.Name.StartsWith("Write", System.StringComparison.Ordinal) || reassigned.Contains(reference.Local)) continue;
+                    foreach (var start in usages)
+                    {
+                        // The usage whose result, perhaps after a chain of writes, initialised the variable.
+                        if (start.Kind != UsageKind.RowWrite || start.Member != "Row()" || reassigned.Contains(start.Receiver) || !Initializes(start.Operation, reference.Local)) continue;
+                        foreach (var next in usages)
+                        {
+                            if (next.Kind != UsageKind.RowWrite || !SymbolEqualityComparer.Default.Equals(next.Receiver, start.Receiver)) continue;
+                            // Row(n) returns the open row again when n is its number, so with an argument only two different literals are certain.
+                            var argument = next.Operation is IInvocationOperation call && next.Member == "Row()" && !IsNextRow(call);
+                            if (argument && (next.RowLiteral == null || start.RowLiteral == null || next.RowLiteral == start.RowLiteral)) continue;
+                            if (!OperationOrder.RunsBefore(start.Operation, next.Operation) || !OperationOrder.RunsBefore(next.Operation, write)) continue;
+                            context.ReportDiagnostic(Diagnostic.Create(Rules.StaleRowWriter, reference.Syntax.GetLocation(), reference.Local.Name, start.Receiver.Name));
+                            goto NextWrite;
+                        }
+                    }
+                    NextWrite:;
+                }
+            }
+        }
+
+        /// <summary>True for <c>Row()</c> without a row number, which always starts a new row.</summary>
+        private static bool IsNextRow(IInvocationOperation call)
+        {
+            foreach (var argument in call.Arguments)
+                if (argument.Parameter?.Name == "index") return false;
+            return true;
+        }
+
+        private static bool Initializes(IOperation row, ILocalSymbol local)
+        {
+            var o = row;
+            while (o.Parent is IConversionOperation || (o.Parent is IInvocationOperation outer && outer.Instance == o)) o = o.Parent;
+            return o.Parent is IVariableInitializerOperation initializer && initializer.Parent is IVariableDeclaratorOperation declarator
+                && SymbolEqualityComparer.Default.Equals(declarator.Symbol, local);
         }
 
         private static void CollectInvocation(IInvocationOperation invocation, WorksheetSymbols symbols, List<Usage> usages)
@@ -171,20 +244,23 @@ namespace SheetStream.Analyzers
         {
             foreach (var usage in usages)
             {
-                // AutoFitColumns() and Cells[] both defer the header to save time, anywhere in the method.
-                if (usage.Kind == UsageKind.AutoFit || usage.Kind == UsageKind.Cells) return;
+                // Cells[] defers the header to save time, and so does AutoFitColumns(), unless rows were already written.
+                if (usage.Kind == UsageKind.Cells || (usage.Kind == UsageKind.AutoFit && !FollowsRows(usage, usages))) return;
             }
 
             foreach (var layout in usages)
             {
-                if (layout.Kind != UsageKind.Layout) continue;
-                foreach (var write in usages)
-                {
-                    if (write.Kind != UsageKind.RowWrite || !OperationOrder.RunsBefore(write.Operation, layout.Operation)) continue;
+                if (layout.Kind != UsageKind.Layout && layout.Kind != UsageKind.AutoFit) continue;
+                if (FollowsRows(layout, usages))
                     context.ReportDiagnostic(Diagnostic.Create(Rules.LayoutAfterRows, layout.ReportAt.GetLocation(), layout.Member, layout.Receiver.Name));
-                    break;
-                }
             }
+        }
+
+        private static bool FollowsRows(Usage usage, List<Usage> usages)
+        {
+            foreach (var write in usages)
+                if (write.Kind == UsageKind.RowWrite && OperationOrder.RunsBefore(write.Operation, usage.Operation)) return true;
+            return false;
         }
 
         /// <summary>SS0002: a Row() write and a Cells[] access that certainly both run, reported once per sheet variable.</summary>

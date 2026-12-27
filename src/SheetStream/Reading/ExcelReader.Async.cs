@@ -10,6 +10,7 @@ using System.Runtime.CompilerServices;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using SheetStream.Internal;
 using System.Xml;
 
 namespace SheetStream.Reading
@@ -50,7 +51,12 @@ namespace SheetStream.Reading
         public static Task<ExcelReader> OpenAsync(Stream stream, bool leaveOpen, ReaderOptions? options, CancellationToken cancellationToken = default)
         {
             if (stream == null) throw new ArgumentNullException(nameof(stream));
-            if (stream.CanSeek) return Task.FromResult(new ExcelReader(stream, leaveOpen, options));
+            if (cancellationToken.IsCancellationRequested && stream.CanSeek) return Task.FromCanceled<ExcelReader>(cancellationToken);
+            if (stream.CanSeek)
+            {
+                try { return Task.FromResult(new ExcelReader(stream, leaveOpen, options)); }
+                catch (Exception ex) { return Task.FromException<ExcelReader>(ex); } // Through the task, as for a path or a network stream.
+            }
             return OpenBufferedAsync(stream, options, leaveOpen, cancellationToken);
         }
 
@@ -145,10 +151,7 @@ namespace SheetStream.Reading
         /// <summary>Moves what is already buffered plus the rest of <paramref name="source"/> into a self-deleting temp file.</summary>
         private static async Task<Stream> SpillToFileAsync(MemoryStream buffered, ReadOnlyMemory<byte> pending, Stream source, CancellationToken cancellationToken)
         {
-            // GetRandomFileName + CreateNew instead of GetTempFileName: the latter caps at 65,535 files per
-            // folder and creates the file twice. DeleteOnClose ties the file's life to the reader's.
-            var path = Path.Combine(Path.GetTempPath(), "sheetstream-" + Path.GetRandomFileName());
-            var file = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 1 << 16, FileOptions.Asynchronous | FileOptions.DeleteOnClose);
+            var file = TempFile.Create(asynchronous: true);
             try
             {
                 await file.WriteAsync(buffered.GetBuffer().AsMemory(0, (int)buffered.Length), cancellationToken).ConfigureAwait(false);
@@ -194,45 +197,63 @@ namespace SheetStream.Reading
         /// </summary>
         private async IAsyncEnumerable<ExcelRow> ReadRowsCoreAsync(ZipArchiveEntry entry, [EnumeratorCancellation] CancellationToken cancellationToken)
         {
+            Enter();
+            XmlReader xr;
+            try { xr = XmlReader.Create(Guard(entry, held: false), SheetSettings(async: true)); }
+            finally { Exit(); }
             // A plain using is enough: XmlReader is IDisposable only, and the async iterator runs this finally
             // block both on normal completion and when the consumer disposes the enumerator early.
-            using (var xr = XmlReader.Create(Guard(entry, held: false), SheetSettings(async: true)))
+            using (xr)
             {
-                var lastRow = 0;
-                var values = new List<object?>();
+                var values = new RowBuffer();
                 var text = new TextState(_options.MaxCellTextLength, _options.MaxRowTextLength);
-                while (await AdvanceAsync(xr).ConfigureAwait(false))
+                var row = 0;
+                while (true)
                 {
-                    if (xr.NodeType != XmlNodeType.Element || xr.LocalName != "row") continue;
-                    // Between rows is the one place cancellation is honoured: a row is parsed whole or not at all.
-                    cancellationToken.ThrowIfCancellationRequested();
-                    var rowIndex = ParseInt(xr.GetAttribute("r")) ?? lastRow + 1;
-                    lastRow = rowIndex;
-                    values.Clear();
-                    text.BeginRow();
-                    if (!xr.IsEmptyElement)
-                    {
-                        var depth = xr.Depth;
-                        var nextColumn = 1;
-                        await AdvanceAsync(xr).ConfigureAwait(false);
-                        while (!xr.EOF && !(xr.NodeType == XmlNodeType.EndElement && xr.Depth == depth))
-                        {
-                            if (xr.NodeType == XmlNodeType.Element && xr.LocalName == "c")
-                            {
-                                var reference = xr.GetAttribute("r");
-                                var column = reference != null ? ColumnOf(reference) : ImpliedColumn(nextColumn);
-                                nextColumn = column + 1;
-                                var value = await ReadCellAsync(xr, text).ConfigureAwait(false); // Leaves the reader on </c> or on an empty <c/>.
-                                await AdvanceAsync(xr).ConfigureAwait(false);
-                                if (value != null) PlaceCell(values, column, value);
-                                continue;
-                            }
-                            await AdvanceAsync(xr).ConfigureAwait(false);
-                        }
-                    }
-                    yield return new ExcelRow(rowIndex, values.ToArray());
+                    Enter();
+                    try { row = await ParseRowAsync(xr, row, values, text, cancellationToken).ConfigureAwait(false); }
+                    finally { Exit(); }
+                    if (row == 0) yield break;
+                    yield return new ExcelRow(row, values.ToRow(), Context);
                 }
             }
+        }
+
+        /// <summary>Asynchronous twin of <see cref="ParseRow"/>.</summary>
+        private async ValueTask<int> ParseRowAsync(XmlReader xr, int lastRow, RowBuffer values, TextState text, CancellationToken cancellationToken)
+        {
+            while (await AdvanceAsync(xr).ConfigureAwait(false))
+            {
+                if (xr.NodeType == XmlNodeType.EndElement && xr.LocalName == "sheetData") return 0; // See ParseRow.
+                if (xr.NodeType != XmlNodeType.Element || xr.LocalName != "row") continue;
+                // Between rows is the one place cancellation is honoured: a row is parsed whole or not at all.
+                cancellationToken.ThrowIfCancellationRequested();
+                var rowIndex = RowNumber(xr.GetAttribute("r"), lastRow);
+                values.Clear();
+                text.BeginRow();
+                if (!xr.IsEmptyElement)
+                {
+                    var depth = xr.Depth;
+                    var nextColumn = 1;
+                    await AdvanceAsync(xr).ConfigureAwait(false);
+                    while (!xr.EOF && !(xr.NodeType == XmlNodeType.EndElement && xr.Depth == depth))
+                    {
+                        if (xr.NodeType == XmlNodeType.Element && xr.LocalName == "c")
+                        {
+                            var reference = xr.GetAttribute("r");
+                            var column = reference != null ? ColumnOf(reference) : ImpliedColumn(nextColumn);
+                            nextColumn = column + 1;
+                            var value = await ReadCellAsync(xr, text).ConfigureAwait(false); // Leaves the reader on </c> or on an empty <c/>.
+                            await AdvanceAsync(xr).ConfigureAwait(false);
+                            if (value != null) values.Add(column - 1, value);
+                            continue;
+                        }
+                        await AdvanceAsync(xr).ConfigureAwait(false);
+                    }
+                }
+                return rowIndex;
+            }
+            return 0;
         }
 
         /// <summary>
@@ -274,6 +295,7 @@ namespace SheetStream.Reading
                 await AdvanceAsync(xr).ConfigureAwait(false);
             }
 
+            if (v != null && text.PastCellLimit) text.CheckCell(type == "str" ? Decode(v).Length : v.Length);
             return CellValue(type, styleIndex, v, inline);
         }
 
@@ -304,7 +326,9 @@ namespace SheetStream.Reading
                 }
                 await AdvanceAsync(xr).ConfigureAwait(false);
             }
-            return Decode(sb != null ? sb.ToString() : single ?? ""); // The reader is now on the container's end element.
+            var decoded = Decode(sb != null ? sb.ToString() : single ?? "");
+            if (state.PastCellLimit) state.CheckCell(decoded.Length);
+            return decoded; // The reader is now on the container's end element.
         }
 
         /// <summary>Asynchronous twin of <see cref="Advance"/>: next node, with the nesting check.</summary>
@@ -376,9 +400,14 @@ namespace SheetStream.Reading
         /// </code>
         /// </example>
         public IAsyncEnumerable<T> ReadAsync<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties | DynamicallyAccessedMemberTypes.PublicFields)] T>(string sheetName, CancellationToken cancellationToken = default) where T : new()
+            => ReadAsync<T>(FindSheet(sheetName), cancellationToken);
+
+        /// <summary>Maps the rows of a sheet by zero-based position to objects; see <see cref="ReadAsync{T}(string, CancellationToken)"/>.</summary>
+        public IAsyncEnumerable<T> ReadAsync<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties | DynamicallyAccessedMemberTypes.PublicFields)] T>(int sheetIndex, CancellationToken cancellationToken = default) where T : new()
         {
-            if (SheetMappers.TryGet<T>(out var mapper)) return ReadAsync(sheetName, mapper, cancellationToken);
-            return ReadReflectedAsync<T>(FindSheet(sheetName), cancellationToken); // Wrong sheet name fails here, not on the first MoveNextAsync.
+            if (SheetMappers.TryGet<T>(out var mapper)) return ReadAsync(sheetIndex, mapper, cancellationToken);
+            SheetEntry(sheetIndex); // A wrong sheet fails here, not on the first MoveNextAsync.
+            return ReadReflectedAsync<T>(sheetIndex, cancellationToken);
         }
 
         /// <summary>
@@ -389,8 +418,16 @@ namespace SheetStream.Reading
         public IAsyncEnumerable<T> ReadAsync<T>(string sheetName, ISheetRowMapper<T> mapper, CancellationToken cancellationToken = default)
         {
             if (mapper == null) throw new ArgumentNullException(nameof(mapper));
-            if (!mapper.CanRead) throw new NotSupportedException($"The mapper for {typeof(T).Name} cannot create instances (the type has no parameterless constructor), so it can only be used for writing.");
-            return ReadMappedAsync(FindSheet(sheetName), mapper, cancellationToken);
+            return ReadAsync(FindSheet(sheetName), mapper, cancellationToken);
+        }
+
+        /// <summary>Maps the rows of a sheet by zero-based position through a mapper; see <see cref="ReadAsync{T}(string, ISheetRowMapper{T}, CancellationToken)"/>.</summary>
+        public IAsyncEnumerable<T> ReadAsync<T>(int sheetIndex, ISheetRowMapper<T> mapper, CancellationToken cancellationToken = default)
+        {
+            if (mapper == null) throw new ArgumentNullException(nameof(mapper));
+            if (!mapper.CanRead) throw new NotSupportedException($"The mapper for {typeof(T).Name} cannot create instances (the type has no parameterless constructor, is abstract or has required members), so it can only be used for writing.");
+            SheetEntry(sheetIndex);
+            return ReadMappedAsync(sheetIndex, mapper, cancellationToken);
         }
 
         private async IAsyncEnumerable<T> ReadReflectedAsync<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties | DynamicallyAccessedMemberTypes.PublicFields)] T>(int sheetIndex, [EnumeratorCancellation] CancellationToken cancellationToken) where T : new()
@@ -400,6 +437,7 @@ namespace SheetStream.Reading
             {
                 if (bindings == null)
                 {
+                    if (IsBlank(row)) continue;
                     bindings = Bind(typeof(T), row);
                     continue;
                 }
@@ -414,6 +452,7 @@ namespace SheetStream.Reading
             {
                 if (columns == null)
                 {
+                    if (IsBlank(row)) continue;
                     columns = BindColumns(mapper, row);
                     continue;
                 }
@@ -426,14 +465,25 @@ namespace SheetStream.Reading
         /// <see cref="ReadDataTable(string, bool)"/>. The table is built in memory, so the gain over the
         /// synchronous call is only that the sheet bytes are read without blocking a thread.
         /// </summary>
-        public async Task<DataTable> ReadDataTableAsync(string sheetName, bool firstRowIsHeader = true, CancellationToken cancellationToken = default)
+        public Task<DataTable> ReadDataTableAsync(string sheetName, bool firstRowIsHeader = true, CancellationToken cancellationToken = default)
+            => ReadDataTableAsync(FindSheet(sheetName), sheetName, firstRowIsHeader, cancellationToken);
+
+        /// <summary>Reads a sheet by zero-based position into a <see cref="DataTable"/>; see <see cref="ReadDataTableAsync(string, bool, CancellationToken)"/>.</summary>
+        public Task<DataTable> ReadDataTableAsync(int sheetIndex, bool firstRowIsHeader = true, CancellationToken cancellationToken = default)
         {
-            var table = new DataTable(sheetName);
+            SheetEntry(sheetIndex);
+            return ReadDataTableAsync(sheetIndex, _sheets[sheetIndex].Name, firstRowIsHeader, cancellationToken);
+        }
+
+        private async Task<DataTable> ReadDataTableAsync(int sheetIndex, string tableName, bool firstRowIsHeader, CancellationToken cancellationToken)
+        {
+            var table = new DataTable(tableName);
             var names = new ColumnNames(SharedStringIdentities());
-            var held = new SheetStream.Internal.MemoryBudget(_options.MaxLoadedPartBytes, $"A DataTable of sheet '{sheetName}'");
+            var held = new SheetStream.Internal.MemoryBudget(_options.MaxLoadedPartBytes, $"A DataTable of sheet '{tableName}'");
             var first = true;
-            await foreach (var row in ReadRowsAsync(sheetName, cancellationToken).ConfigureAwait(false))
+            await foreach (var row in ReadRowsAsync(sheetIndex, cancellationToken).ConfigureAwait(false))
             {
+                if (first && firstRowIsHeader ? IsBlank(row) : row.Values.Count == 0) continue;
                 if (first && firstRowIsHeader)
                 {
                     first = false;

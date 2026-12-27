@@ -6,9 +6,9 @@
 # repository's release.yml, so the publish job exchanges its GitHub OIDC token for a short-lived API key.
 # No long-lived key is stored anywhere.
 #
-# The work is split into four jobs so each holds only the permission it needs: building and testing run
-# our own and third-party code with a read-only token; the attest job alone can sign provenance, only the publish job can mint a NuGet key,
-# and only the release job can write to the repository.
+# The work is split into jobs so each holds only the permission it needs: building, testing and listing the contents run
+# our own and third-party code with a read-only token; the attest job alone can sign provenance, only the publish job can
+# mint a NuGet key, and only the release job can write to the repository.
 name: Release
 
 on:
@@ -19,12 +19,22 @@ permissions:
   contents: read
 
 jobs:
+  # A package cannot be taken back from nuget.org, so everything a pull request has to pass is run again first: Windows,
+  # .NET Framework, ARM, macOS, native code and the documentation.
+  checks:
+    uses: ./.github/workflows/build.yml
+    permissions:
+      contents: read
+
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     permissions:
       contents: read   # this job runs third-party test code, so it never holds a signing token
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0   # the checks below compare with main and with the previous tag
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: |
@@ -40,6 +50,17 @@ jobs:
             test "$TAG" = "$V" || { echo "Tag v$TAG does not match <Version>$V</Version> in $P; bump it first."; exit 1; }
           done
 
+      - name: Check that main has the commit, the changelog has the version and the API is compared with the last release
+        run: |
+          TAG="${GITHUB_REF_NAME#v}"
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "The tagged commit is not on main."; exit 1; }
+          grep -qE "^## ${TAG//./\\.} \([0-9]{4}-[0-9]{2}-[0-9]{2}\)" CHANGELOG.md || { echo "CHANGELOG.md has no dated heading for $TAG."; exit 1; }
+          LAST=$(git describe --tags --abbrev=0 --match 'v*' HEAD^); LAST="${LAST#v}"
+          for P in src/SheetStream/SheetStream.csproj src/SheetStream.AspNetCore/SheetStream.AspNetCore.csproj; do
+            B=$(grep -oPm1 '(?<=<PackageValidationBaselineVersion>)[^<]+' "$P")
+            test "$B" = "$LAST" || { echo "$P compares its API with $B; the last release is $LAST."; exit 1; }
+          done
+
       - name: Restore
         run: dotnet restore
       - name: Build
@@ -51,20 +72,37 @@ jobs:
           dotnet pack src/SheetStream/SheetStream.csproj --no-build -c Release -o artifacts
           dotnet pack src/SheetStream.AspNetCore/SheetStream.AspNetCore.csproj --no-build -c Release -o artifacts
 
+      # The packages themselves, installed the way a user installs them.
+      - name: Use the packages in a new project
+        run: |
+          dotnet new console -o "$RUNNER_TEMP/try" -f net10.0
+          cd "$RUNNER_TEMP/try"
+          dotnet new nugetconfig
+          dotnet nuget add source "$GITHUB_WORKSPACE/artifacts" --name built --configfile nuget.config
+          dotnet add package SheetStream.NET --version "${GITHUB_REF_NAME#v}"
+          cat > Program.cs <<'CS'
+          using SheetStream; using SheetStream.Reading;
+          var file = ExcelPackage.CreateBytes(wb => wb.Worksheets.Add("S").LoadFromCollection(new[] { new Item { Name = "works" } }));
+          using var reader = ExcelReader.Open(new MemoryStream(file));
+          Console.WriteLine(reader.Read<Item>("S").Single().Name);
+          [SheetRow] public partial class Item { public string Name { get; set; } = ""; }
+          CS
+          dotnet run | grep -x works
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: built-packages
           path: artifacts/*
 
-  # Runs after the build with nothing but the finished packages: no project code or tests execute here,
-  # so the signing token cannot be reached by anything a dependency might run.
-  attest:
+  # A software bill of materials (SPDX 2.2) listing exactly what is inside the packages and what they were built from,
+  # attached to every release so procurement and security teams can check it. The tool that writes it comes from nuget.org,
+  # so it runs here, where it can sign nothing and where the packages it sees are not the ones that are published.
+  sbom:
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
-      id-token: write       # sign the build provenance attestation
-      attestations: write   # store the attestation on GitHub
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -76,16 +114,37 @@ jobs:
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: 10.0.x
-
-      # A software bill of materials (SPDX 2.2) listing exactly what is inside the packages and what they
-      # were built from, attached to every release so procurement and security teams can check it.
       # The tool version is pinned so the SBOM format cannot change under us.
       - name: Generate SBOM
         run: |
           dotnet tool install --global Microsoft.Sbom.DotNetTool --version 4.1.13
           mkdir -p sbom   # sbom-tool refuses to create its manifest directory itself
           sbom-tool generate -b artifacts -bc . -m sbom -pn SheetStream.NET -pv "${GITHUB_REF_NAME#v}" -ps "P4 Software" -nsb https://p4.software/sbom -V Warning
-          cp sbom/_manifest/spdx_2.2/manifest.spdx.json "artifacts/SheetStream.NET-${GITHUB_REF_NAME#v}.spdx.json"
+          cp sbom/_manifest/spdx_2.2/manifest.spdx.json "SheetStream.NET-${GITHUB_REF_NAME#v}.spdx.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom
+          path: SheetStream.NET-*.spdx.json
+
+  # Runs with nothing but the finished packages: no project code, tests or tools execute here,
+  # so the signing token cannot be reached by anything a dependency might run.
+  attest:
+    needs: [checks, build, sbom]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write       # sign the build provenance attestation
+      attestations: write   # store the attestation on GitHub
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: built-packages
+          path: artifacts
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sbom
+          path: artifacts
 
       # Signed statement that these exact package files were produced by this workflow from this commit.
       # Anyone can verify it with `gh attestation verify SheetStream.NET.x.y.z.nupkg --owner P4Software`.
@@ -108,6 +167,7 @@ jobs:
   publish:
     needs: attest
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       id-token: write   # request the OIDC token NuGet exchanges for a short-lived key
     steps:
@@ -132,6 +192,7 @@ jobs:
   release:
     needs: publish
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: write   # create the GitHub release
     steps:

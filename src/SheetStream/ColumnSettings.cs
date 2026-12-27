@@ -5,16 +5,16 @@ namespace SheetStream
 {
     /// <summary>
     /// Width, visibility and default style of one worksheet column. Obtain through
-    /// <see cref="Worksheet.Column(int)"/>; settings must be made before the sheet's first row is written.
+    /// <see cref="Worksheet.Column(int)"/>; settings must be made before the sheet's first row is written, and throw after it.
     /// </summary>
     public sealed class ColumnSettings
     {
-        private readonly StyleSheet _styles;
+        private readonly Worksheet _sheet;
 
-        internal ColumnSettings(int index, StyleSheet styles)
+        internal ColumnSettings(int index, Worksheet sheet)
         {
             Index = index;
-            _styles = styles;
+            _sheet = sheet;
         }
 
         /// <summary>1-based column index.</summary>
@@ -26,7 +26,7 @@ namespace SheetStream
         /// <summary>True when the column is hidden.</summary>
         public bool IsHidden { get; private set; }
 
-        /// <summary>Default style for cells of this column that are not written explicitly.</summary>
+        /// <summary>Default style of this column's cells, or <c>null</c>. See <see cref="SetStyle"/>.</summary>
         public CellStyle? Style { get; private set; }
 
         /// <summary>
@@ -35,7 +35,8 @@ namespace SheetStream
         /// </summary>
         public ColumnSettings SetWidth(double width)
         {
-            if (width < 0 || width > 255) throw new ArgumentOutOfRangeException(nameof(width), width, "Column width must be between 0 and 255 characters.");
+            _sheet.EnsureHeaderNotWritten("Column settings");
+            if (!(width >= 0 && width <= 255)) throw new ArgumentOutOfRangeException(nameof(width), width, "Column width must be between 0 and 255 characters.");
             Width = width;
             return this;
         }
@@ -43,15 +44,20 @@ namespace SheetStream
         /// <summary>Hides the column.</summary>
         public ColumnSettings Hide()
         {
+            _sheet.EnsureHeaderNotWritten("Column settings");
             IsHidden = true;
             return this;
         }
 
-        /// <summary>Applies a default style to the whole column (cells written with their own style keep theirs).</summary>
+        /// <summary>
+        /// Applies a style to the whole column: its empty cells, and the cells written without a style of their own or of
+        /// their row. A date or duration written into it keeps the look of the style and gets a date format, unless the style has a number format.
+        /// </summary>
         public ColumnSettings SetStyle(CellStyle style)
         {
             if (style == null) throw new ArgumentNullException(nameof(style));
-            _styles.RequireOwn(style, nameof(style));
+            _sheet.EnsureNoRows("A column style");
+            _sheet.Workbook.Styles.RequireOwn(style, nameof(style));
             Style = style;
             return this;
         }
@@ -63,6 +69,7 @@ namespace SheetStream
         public ColumnSettings SetOutlineLevel(int level)
         {
             if (level < 0 || level > 7) throw new ArgumentOutOfRangeException(nameof(level), level, "Outline level must be between 0 and 7.");
+            _sheet.EnsureHeaderNotWritten("Column settings");
             OutlineLevel = level;
             return this;
         }
@@ -112,7 +119,7 @@ namespace SheetStream
         /// <summary>Sets the width of every column in the range. See <see cref="ColumnSettings.SetWidth"/>.</summary>
         public ColumnRangeSettings SetWidth(double width)
         {
-            if (width < 0 || width > 255) throw new ArgumentOutOfRangeException(nameof(width), width, "Column width must be between 0 and 255 characters.");
+            if (!(width >= 0 && width <= 255)) throw new ArgumentOutOfRangeException(nameof(width), width, "Column width must be between 0 and 255 characters.");
             for (var i = From; i <= To; i++) _sheet.GetOrCreateColumn(i).SetWidth(width);
             return this;
         }

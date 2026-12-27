@@ -18,3 +18,11 @@ SS0003 | SheetStream | Warning | Rows must ascend
 Rule ID | Category | Severity | Notes
 --------|----------|----------|-------
 SS0004 | SheetStream | Warning | Package is never saved
+
+## Release 0.8.0
+
+### New Rules
+
+Rule ID | Category | Severity | Notes
+--------|----------|----------|-------
+SS0005 | SheetStream | Warning | Row writer used after the next row was started

@@ -50,10 +50,6 @@ namespace SheetStream.Analyzers
             switch (method.Name)
             {
                 case "Row":
-                case "LoadFromCollection":
-                case "LoadFromDataTable":
-                case "LoadFromDataReader":
-                case "LoadFromAsyncEnumerable":
                     return UsageKind.RowWrite;
                 case "Column":
                 case "Columns":
@@ -62,7 +58,7 @@ namespace SheetStream.Analyzers
                 case "AutoFitColumns":
                     return UsageKind.AutoFit;
                 default:
-                    return null;
+                    return method.Name.StartsWith("LoadFrom", System.StringComparison.Ordinal) ? UsageKind.RowWrite : (UsageKind?)null;
             }
         }
 

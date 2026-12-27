@@ -32,6 +32,25 @@ namespace SheetStream.Internal
 #endif
         }
 
+        /// <summary>Refuses control characters in a name, where neither XML nor Excel has a way to write them.</summary>
+        public static void EnsureNoControlCharacters(string value, string what, string parameterName)
+        {
+            foreach (var c in value)
+                if (c < ' ' || char.IsSurrogate(c) && !IsPaired(value) || c == '\uFFFE' || c == '\uFFFF')
+                    throw new ArgumentException($"The {what} holds the character U+{(int)c:X4}, which cannot be stored in a workbook.", parameterName);
+
+            static bool IsPaired(string s)
+            {
+                for (var i = 0; i < s.Length; i++)
+                {
+                    if (!char.IsSurrogate(s[i])) continue;
+                    if (!char.IsHighSurrogate(s[i]) || i + 1 == s.Length || !char.IsLowSurrogate(s[i + 1])) return false;
+                    i++;
+                }
+                return true;
+            }
+        }
+
         /// <summary>
         /// Makes a string safe to hand to <see cref="System.Xml.XmlWriter"/> and faithful to Excel's own
         /// escaping convention for characters XML cannot carry.
@@ -92,14 +111,17 @@ namespace SheetStream.Internal
         private static bool IsForbidden(char c)
             => (c < 0x20 && c != '\t' && c != '\n' && c != '\r') || c == 0xFFFE || c == 0xFFFF;
 
-        /// <summary>True when the text at <paramref name="i"/> reads <c>_xHHHH_</c> with four hex digits.</summary>
+        /// <summary>
+        /// True when the text at <paramref name="i"/> would be read as an escape once written: <c>_xHHHH_</c> with four hex
+        /// digits, where the closing underscore can also be the start of the escape written for a forbidden character.
+        /// </summary>
         internal static bool LooksLikeEscape(string s, int i)
         {
             if (i + 6 >= s.Length) return false;
             if (s[i + 1] != 'x' && s[i + 1] != 'X') return false;
             for (var k = 2; k < 6; k++)
                 if (!Uri.IsHexDigit(s[i + k])) return false;
-            return s[i + 6] == '_';
+            return s[i + 6] == '_' || IsForbidden(s[i + 6]);
         }
 
         private static void AppendEscape(StringBuilder sb, char c)

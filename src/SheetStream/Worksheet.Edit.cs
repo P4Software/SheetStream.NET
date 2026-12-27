@@ -14,7 +14,8 @@ namespace SheetStream
         // Edit mode: a template sheet whose rows were all loaded into the random-access buffer. Saving writes
         // the buffer in place of the original sheetData; everything around it is copied as in template mode.
         private bool _editMode;
-        private int _editedLastRow;                                   // Last row number present in the original sheet.
+        private int _editedLastRow;                                   // Last row of the original sheet that holds a cell.
+        private List<(int Row, int Column, RangeReference Range)>? _resultRanges; // Ranges filled by one array formula, with the cell that holds it.
         private SortedDictionary<int, List<RawAttribute>>? _rowAttributes; // Original <row> attributes, by row.
 
         /// <summary>
@@ -25,7 +26,7 @@ namespace SheetStream
         {
             var count = 0;
             using (var archive = template.OpenArchive())
-            using (var r = template.OpenXml(archive, part, held: true) ?? throw new System.IO.InvalidDataException($"The workbook lists sheet '{sheetName}' but has no part '{part}' for it. The file is damaged."))
+            using (var r = template.OpenXml(archive, part, held: true) ?? throw new System.IO.InvalidDataException($"The workbook lists sheet '{ReadContext.Describe(sheetName)}' but has no part '{ReadContext.Describe(part)}' for it. The file is damaged."))
             {
                 // Cursor discipline: Skip leaves the reader on the node after the cell, so the loop must not
                 // read again after it, or it would step into the next cell and count only every other one.
@@ -46,7 +47,7 @@ namespace SheetStream
         // InvalidDataException, like every other limit on a workbook this library did not write, so one catch
         // around an import or an edit covers them all.
         private static void ThrowTooLarge(string sheetName, int limit)
-            => throw new System.IO.InvalidDataException($"Sheet '{sheetName}' has more than {limit:N0} cells. Editing keeps the whole sheet in memory and is meant for small workbooks; for a sheet this size stream the rows into a copy with Worksheets.Open (template mode) or write it from scratch with Row(). The limit is PackageOptions.MaxEditableCells.");
+            => throw new System.IO.InvalidDataException($"Sheet '{ReadContext.Describe(sheetName)}' has more than {limit:N0} cells. Editing keeps the whole sheet in memory and is meant for small workbooks; for a sheet this size stream the rows into a copy with Worksheets.Open (template mode) or write it from scratch with Row(). The limit is PackageOptions.MaxEditableCells.");
 
         /// <summary>
         /// Loads every row and cell of the template sheet into the random-access buffer. Each cell keeps its
@@ -74,6 +75,7 @@ namespace SheetStream
                     lastRow = LoadRow(r, lastRow, context, limit, ref count);
                 }
             }
+            _sharedFormulas = null;
             NoteFilledHeaders();
         }
 
@@ -81,9 +83,9 @@ namespace SheetStream
         /// Settles the column names of the sheet's tables from the header cells as they are now, before any row is written:
         /// formulas above the table must already get the new names. A header cell set to a number or a date becomes text.
         /// </summary>
-        private void PrepareEditedHeaders()
+        internal void SettleEditedHeaders()
         {
-            if (_templateTables == null) return;
+            if (!_editMode || _headersSettled || _buffer == null || _templateTables == null) return;
             foreach (var table in _templateTables)
             {
                 _buffer!.TryGetValue(table.Range.FromRow, out var cells);
@@ -102,6 +104,16 @@ namespace SheetStream
                     _filledHeaders!.Contains((table.Range.FromRow, column))
                     && (cells == null || !cells.TryGetValue(column, out var cell) || cell.RawInner == null));
             }
+            _headersSettled = true;
+        }
+
+        private bool _headersSettled;
+
+        private void RefuseSettledHeader(int row, int column)
+        {
+            foreach (var table in _templateTables!)
+                if (table.Range.FromRow == row && column >= table.Range.FromColumn && column <= table.Range.ToColumn)
+                    throw new InvalidOperationException($"Cell {CellReference.ToA1(row, column)} on sheet '{Name}' is a header of table '{table.Name}' and can no longer change, because rows of another sheet were written in the meantime and their formulas may use the column's name. Change the header before writing other sheets with Row().");
         }
 
         private HashSet<(int Row, int Column)>? _filledHeaders; // Table header cells that had content when the sheet was loaded.
@@ -194,7 +206,6 @@ namespace SheetStream
             var rowIndex = TemplateSource.Int(r.GetAttribute("r")) ?? lastRow + 1;
             if (rowIndex < 1 || rowIndex > CellReference.MaxRows)
                 throw new System.IO.InvalidDataException($"Sheet '{Name}' has a row numbered {rowIndex}, outside Excel's range. The file is damaged.");
-            if (rowIndex > _editedLastRow) _editedLastRow = rowIndex;
 
             // Keep the row's own attributes (height, hidden, outline level, x14ac:dyDescent...) verbatim. The
             // number is rewritten by the row writer and spans is only a hint that the new cells may invalidate.
@@ -228,6 +239,8 @@ namespace SheetStream
                 {
                     if (++count > limit) ThrowTooLarge(Name, limit);
                     LoadCell(r, rowIndex, ref nextColumn, context); // Leaves the reader after the cell.
+                    // A row without cells (only a height, say) is not the end of the data; Cells.Dimension skips it too.
+                    if (rowIndex > _editedLastRow) _editedLastRow = rowIndex;
                     continue;
                 }
                 if (r.NodeType == XmlNodeType.Element) r.Skip(); else r.Read();
@@ -291,12 +304,79 @@ namespace SheetStream
             context.Hold(cell.RawInner!.Length + (v?.Length ?? 0) + (formula?.Length ?? 0) + (inline?.Length ?? 0) + extraChars);
 
             cell.Formula = formula;
+            if (cell.SharedIndex != null) JoinSharedFormula(cell, rowIndex, column);
             cell.Value = TypedValue(type, v, inline, styleIndex, context);
+
+            if (cell.Results is RangeReference filled) (_resultRanges ??= new List<(int, int, RangeReference)>()).Add((rowIndex, column, filled));
 
             // Duplicate references in a damaged file: the later cell wins, as it does in Excel's repair.
             if (!_buffer!.TryGetValue(rowIndex, out var cols)) _buffer[rowIndex] = cols = new SortedDictionary<int, BufferedCell>();
             cols[column] = cell;
             NoteBufferedCell(rowIndex, column);
+        }
+
+        /// <summary>A formula that was filled down: the file has its text in one cell, and the others only point at it.</summary>
+        internal sealed class SharedFormula
+        {
+            public SharedFormula(string text, int row, int column)
+            {
+                Text = text;
+                Row = row;
+                Column = column;
+            }
+
+            public string Text { get; }
+            public int Row { get; }
+            public int Column { get; }
+            public List<(int Row, int Column)> Dependents { get; } = new List<(int, int)>();
+
+            /// <summary>The formula as it reads in one of its cells, or null when that cannot be worked out.</summary>
+            public string? At(int row, int column) => FormulaShift.TryShift(Text, row - Row, column - Column);
+        }
+
+        private Dictionary<string, SharedFormula>? _sharedFormulas; // By the number the file gives them; needed while loading only.
+
+        private void JoinSharedFormula(BufferedCell cell, int row, int column)
+        {
+            _sharedFormulas ??= new Dictionary<string, SharedFormula>(StringComparer.Ordinal);
+            if (cell.Formula != null)
+            {
+                // The cell with the text. A number may be used again further down for another formula.
+                cell.Shared = _sharedFormulas[cell.SharedIndex!] = new SharedFormula(cell.Formula, row, column);
+            }
+            else if (_sharedFormulas.TryGetValue(cell.SharedIndex!, out var shared))
+            {
+                cell.Shared = shared;
+                shared.Dependents.Add((row, column));
+            }
+            cell.SharedIndex = null;
+        }
+
+        /// <summary>
+        /// Before the cell with the text of a shared formula changes: gives every cell that points at it the formula for its own place.
+        /// When one of them cannot be worked out nothing is changed and the call is refused.
+        /// </summary>
+        private void WriteOutSharedFormula(SharedFormula shared)
+        {
+            var cells = new List<(BufferedCell Cell, string Text)>();
+            foreach (var (row, column) in shared.Dependents)
+            {
+                if (!_buffer!.TryGetValue(row, out var cols) || !cols.TryGetValue(column, out var cell) || cell.Shared != shared) continue; // Changed since.
+                cells.Add((cell, shared.At(row, column) ?? throw new NotSupportedException($"Cell {CellReference.ToA1(shared.Row, shared.Column)} on sheet '{Name}' holds a formula that was filled down to {CellReference.ToA1(row, column)} ({ReadContext.Describe(shared.Text)}), and SheetStream cannot work out how it reads there. Set or clear the formula of {CellReference.ToA1(row, column)} first, or make the change in Excel.")));
+            }
+            foreach (var (cell, text) in cells)
+            {
+                var inner = cell.RawInner!;
+                var start = inner.IndexOf("<f ", StringComparison.Ordinal);
+                var end = inner.IndexOf('>', start);
+                if (inner[end - 1] != '/') end = inner.IndexOf("</f>", end, StringComparison.Ordinal) + 3;
+                var sb = new StringBuilder(inner.Length + text.Length).Append(inner, 0, start).Append("<f>");
+                AppendEscapedText(sb, text);
+                cell.RawInner = sb.Append("</f>").Append(inner, end + 1, inner.Length - end - 1).ToString();
+                cell.Formula = text;
+                cell.Shared = null;
+            }
+            shared.Dependents.Clear();
         }
 
         /// <summary>
@@ -339,7 +419,11 @@ namespace SheetStream
                             {
                                 fText = new StringBuilder();
                                 var kind = r.GetAttribute("t");
-                                if (kind == "shared" && r.GetAttribute("ref") != null) cell.SharedFormulaMaster = true;
+                                cell.HasFormula = true;
+                                if (kind == "shared") cell.SharedIndex = r.GetAttribute("si") ?? "";
+                                // An array formula or a data table fills a range with its results from this one cell.
+                                if ((kind == "array" || kind == "dataTable") && RangeReference.TryParse(r.GetAttribute("ref") ?? "", out var results)
+                                    && (results.FromRow != results.ToRow || results.FromColumn != results.ToColumn)) cell.Results = results;
                                 // A shared dependent (<f t="shared" si="n"/>) has no text of its own; report no formula.
                                 if (kind == "shared" && r.GetAttribute("ref") == null) fText = null;
                                 if (!empty && fText != null) { capture = fText; captureDepth = depth; }
@@ -405,11 +489,14 @@ namespace SheetStream
         private static void AppendStartTag(StringBuilder sb, XmlReader r, bool empty)
         {
             sb.Append('<').Append(QualifiedName(r));
+            // Prefixes declared on this tag: declaring one twice is not XML. Few enough that a list does.
+            List<string>? declared = null;
             if (r.NamespaceURI != OpenXmlNamespaces.Main && r.NamespaceURI.Length > 0)
             {
                 sb.Append(r.Prefix.Length == 0 ? " xmlns=\"" : " xmlns:" + r.Prefix + "=\"");
                 AppendEscapedAttribute(sb, r.NamespaceURI);
                 sb.Append('"');
+                if (r.Prefix.Length > 0) (declared = new List<string>()).Add(r.Prefix);
             }
             if (r.MoveToFirstAttribute())
             {
@@ -421,8 +508,9 @@ namespace SheetStream
                     {
                         sb.Append(r.Prefix).Append(':');
                         // Any prefix other than the built-in xml: needs its namespace declared on this element.
-                        if (r.Prefix != "xml")
+                        if (r.Prefix != "xml" && (declared == null || !declared.Contains(r.Prefix)))
                         {
+                            (declared ??= new List<string>()).Add(r.Prefix);
                             sb.Append(r.LocalName).Append("=\"");
                             AppendEscapedAttribute(sb, r.Value);
                             sb.Append("\" xmlns:").Append(r.Prefix).Append("=\"");
@@ -489,8 +577,10 @@ namespace SheetStream
             switch (type)
             {
                 case "s":
+                    if (string.IsNullOrEmpty(v)) return null;
                     var index = TemplateSource.Int(v);
-                    return index.HasValue && index.Value >= 0 && index.Value < context.SharedStrings.Count ? context.SharedStrings[index.Value] : null;
+                    if (index.HasValue && index.Value >= 0 && index.Value < context.SharedStrings.Count) return context.SharedStrings[index.Value];
+                    throw new System.IO.InvalidDataException($"A cell on sheet '{ReadContext.Describe(Name)}' refers to text number '{ReadContext.Describe(v!)}', which the workbook's table of texts does not hold. The file is damaged.");
                 case "inlineStr":
                     return inline == null ? null : ExcelReader.Decode(inline);
                 case "str":
@@ -500,19 +590,18 @@ namespace SheetStream
                 case "e":
                     return v == null ? null : new ExcelErrorValue(v);
                 case "d":
-                    return v != null && DateTime.TryParse(v, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var iso) ? iso : (object?)v;
+                    return v == null ? null : ReadContext.IsoDate(v);
                 default:
                     if (v == null || !double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out var number)) return v;
                     if (double.IsNaN(number) || double.IsInfinity(number)) return v; // Same rule as ExcelReader: not a number a sheet can hold.
                     var kind = ExcelReader.Classify(Workbook.Styles.NumberFormatId(styleIndex), context.NumberFormatCodes, context.FormatKinds);
                     if (kind == ExcelReader.CellKind.Date)
                     {
-                        if (context.Date1904) number += 1462;
-                        if (number >= -657435 && number < 2958466) return ExcelDate.FromSerial(number);
+                        if (ExcelDate.TryFromSerial(number, context.Date1904, out var date)) return date;
                     }
-                    else if (kind == ExcelReader.CellKind.Duration && Math.Abs(number) < ExcelReader.MaxDurationDays)
+                    else if (kind == ExcelReader.CellKind.Duration && ExcelDate.TryDuration(number, out var duration))
                     {
-                        return TimeSpan.FromDays(number);
+                        return duration;
                     }
                     return number;
             }

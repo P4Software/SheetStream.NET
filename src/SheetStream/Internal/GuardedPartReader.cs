@@ -101,7 +101,7 @@ namespace SheetStream.Internal
         public GuardedPartReader(Stream inner, string part, long maxBytes, bool held, long maxRun, long maxTag)
         {
             _inner = inner;
-            _part = part;
+            _part = Reading.ReadContext.Describe(part, 60); // Only for messages.
             _maxBytes = maxBytes;
             _held = held;
             _maxRun = maxRun;

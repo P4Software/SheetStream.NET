@@ -112,12 +112,14 @@ public class GuardedPartReaderTests
         Assert.Equal(text, ReadAll(bytes, chunk: 3));
     }
 
+#if NET8_0_OR_GREATER
     [Fact]
     public void EncodingNamedInTheDeclaration_IsUsed()
     {
         var text = "<?xml version='1.0' encoding='ISO-8859-1'?><t>café ñ</t>";
         Assert.Equal(text, ReadAll(Encoding.Latin1.GetBytes(text)));
     }
+#endif
 
     [Fact]
     public void BytesThatAreNotValidText_AreRejectedAsDamage()

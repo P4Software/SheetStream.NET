@@ -59,6 +59,27 @@ namespace System.Diagnostics.CodeAnalysis
         public DynamicallyAccessedMemberTypes MemberTypes { get; }
     }
 
+    /// <summary>Says why a trimming warning does not apply, also to the trimmer itself.</summary>
+    [AttributeUsage(AttributeTargets.All, Inherited = false, AllowMultiple = true)]
+    internal sealed class UnconditionalSuppressMessageAttribute : Attribute
+    {
+        /// <summary>Creates the attribute.</summary>
+        public UnconditionalSuppressMessageAttribute(string category, string checkId)
+        {
+            Category = category;
+            CheckId = checkId;
+        }
+
+        /// <summary>The kind of analysis.</summary>
+        public string Category { get; }
+
+        /// <summary>The warning.</summary>
+        public string CheckId { get; }
+
+        /// <summary>Why it does not apply.</summary>
+        public string? Justification { get; set; }
+    }
+
     /// <summary>Marks a member whose use may break when the application is trimmed.</summary>
     [AttributeUsage(AttributeTargets.Method | AttributeTargets.Constructor | AttributeTargets.Class, Inherited = false)]
     internal sealed class RequiresUnreferencedCodeAttribute : Attribute

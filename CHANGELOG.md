@@ -1,6 +1,100 @@
 # Changelog
 
-All notable changes to SheetStream. Versions follow [Semantic Versioning](https://semver.org/).
+All notable changes to SheetStream. Versions follow [Semantic Versioning](https://semver.org/); what that means before 1.0 is in the [compatibility policy](https://p4software.github.io/SheetStream.NET/index.html#versions-and-compatibility).
+
+## 0.8.0 (2026-12-27)
+
+### Breaking changes
+
+- **`Read<T>` refuses values it used to change.** Text such as `1,5` was read as 15; it now throws `FormatException`, and so do a number with decimals for an integer member (3.5 became 4) and a number that is no value of an enum without `[Flags]`. Group separators are accepted where they group (`1,234.50`). To read numbers and dates that were typed as text in another notation, set the new `ReaderOptions.Culture`.
+- **`Read<T>` throws when no header matches.** A title above the headers, or headers in another language, gave zero records and no error. The `FormatException` lists the headers found. Blank rows above the header are skipped, and of two columns with the same header the first is read, where it used to depend on the row.
+- **`DateTimeOffset` members read with offset zero.** A cell holds no offset; the reading machine's was used, so one file gave different moments on different servers.
+- **`ExcelReader` refuses more kinds of damaged file** with `InvalidDataException`: a file without sheets (a .docx, say), two sheets with one name or one part, a row number outside Excel's range, a text cell that points outside the table of texts, and a missing styles part. They used to give no sheets, wrong row numbers, or empty cells without a word.
+- **`DateOnly` and `TimeOnly` are written as dates and times** on .NET 8 and later. They were written as US-format text (`04/03/2026`, seconds dropped), which `Read<T>` could not read back. It now can.
+- **Settings that did nothing now throw.** Changing a table, chart, validation, pivot table or page setup after its sheet is written, or a column after the first row, was ignored; it throws `InvalidOperationException`. On a sheet that fills a template or is edited, everything that comes from the file and cannot be changed there (tables, charts, comments, merges, filters, validation, conditional formats, protection, page setup, visibility, document properties, defined names) throws `NotSupportedException` at the call.
+- **Values Excel cannot open are refused where they are given,** with `ArgumentException`: number formats (`N2`, `0.00 kg` without quotes, `[Rojo]0`), font names over 31 characters and sizes outside 1 to 409, formulas over 8,192 characters, table and defined names such as `R1Data`, `C19Cases` or `TRUE`, a header or footer over 255 characters, page margins, scales and frozen panes outside the sheet, two comments on one cell, and sheet names with control characters. The number format check was compared with Excel 16 on more than 3,000 formats. .NET formats such as `C2` and `P0` are refused too, though Excel opens some of them, because they do not show what a .NET developer expects.
+- **A column's style applies to the cells written into it,** as the documentation said. Cells without a style of their own, in a row without one, take it; it used to affect only cells that were never written.
+- **A collection whose items have no columns is refused.** `LoadFromCollection` with numbers, text or dates wrote headers such as `Length`, or empty rows. Items of different types in one collection, and a first item that is null in a collection of `object`, are refused as well.
+- **A list or an array is refused as the value of one cell.** It was written as `System.Collections.Generic.List...`.
+- **Dates before 1900 are written as text** (`1856-07-10`). Excel has no number for them and showed `########`. In a workbook that counts from 1904 the limit is 1904.
+- **`Cells[...]` on a sheet opened with `Worksheets.Open` throws** and points to `Worksheets.Edit`. Setting one cell there erased the rest of its row.
+- **`ExcelPackage.Edit(path)` does not overwrite a file that someone else changed in the meantime:** `Save` throws `IOException`. Set `PackageOptions.OverwriteChangedFile` to replace it anyway.
+- **A cell that shows part of the result of an array formula cannot be changed on its own,** as in Excel, which would have put the result back. Changing the formula's own cell empties the rest of its range.
+- **A chart sheet cannot be opened with `Worksheets.Edit` or `Open`.** It appeared as an empty sheet, and what was written into it was ignored by Excel.
+
+- **`ReadDataTable` leaves out rows without a value.** Rows that a sheet keeps only for their height or borders gave records full of `DBNull`.
+- **One `ExcelReader` used by two threads at the same moment throws `InvalidOperationException`.** It gave errors about damage in a good file, or rows of another sheet. Open a reader for each thread. Rows asked for after the reader is disposed throw `ObjectDisposedException`.
+- **Generated mappers set `init`-only properties when reading.** With `[SheetRow]`, they stayed empty, or no row was read at all. Column headers of such properties are now matched, as they are without the generator.
+- **Projects that treat warnings as errors may see new ones:** the rules SS0005 and SSG006 to SSG008 below, and SS0001 for `AutoFitColumns()` or layout after `LoadFromArrays`, `LoadFromDataTable` and the other `LoadFrom` methods.
+
+### Added
+
+- **Analyzer rule SS0005** reports a row writer that is used after the next row was started. Its cells land in the wrong row.
+- `Worksheet.AutoFilter("A1:D1")` takes a range, as the other methods do.
+- `Read<T>`, `ReadAsync<T>`, `ReadDataTable` and `ReadDataTableAsync` take the position of a sheet as well as its name.
+- **Links are encoded for you.** `WriteHyperlink` and `AddHyperlink` take addresses with spaces, quotes, braces and letters of any alphabet, and Windows paths (`C:\Reports\q4.pdf`, `\\server\share\q4.pdf`), as Excel does. They threw, in the middle of an export. An address that cannot be stored still throws, and leaves the row as it was.
+- **Several sheets can be edited at the same time.** Sheets opened with `Worksheets.Edit` or filled through `Cells[...]` stay open, for reading and writing, until `Save`; opening the next one used to close them. Sheets written with `Row()` are still written one after the other.
+- `Workbook.SheetNames`, also for the sheets of a file that is edited or filled, `Worksheets["name"]` and `Worksheets.Open(index)`.
+- `ExcelCell.HasFormula`.
+- `Worksheet.FirstDataRow`, for a template without a table in which titles, headers and data are written without a gap.
+- `OpenTemplate` and `Edit` from a file to a stream, and `AddPicture` from a stream.
+- `LoadOptions.StartRow` loads below the rows a template already has, for example under its header.
+- `PageSetup.EscapeText` for text that holds `&` in a header or footer.
+- `RowWriter.WriteCell` takes `char` and `ulong`.
+
+### Fixed
+
+- **Durations keep their last tick.** About 7% of whole-second durations read one tick short, so 11 seconds showed as 10.
+- **.NET Framework: a workbook can be written to an output that cannot seek**, such as the response of a web request. It threw `NotSupportedException`.
+- **.NET Framework: every `double` reads back as the number that was written.** A few came back changed in the last digit.
+- **Results stored by `CacheFormulaResults` are the ones Excel shows.** `SUM`, `MIN`, `MAX` and `AVERAGE` skipped cells with an error, where Excel shows the error; results around zero, `ROUND` with extreme digits and numbers of more than 15 digits could differ. What cannot be told with certainty is left for Excel to calculate. Compared with Excel 16 on 764 formulas.
+- **Running totals with `CacheFormulaResults` are fast.** 80,000 rows of `SUM(A$1:A80000)` take half a second instead of twelve.
+- **`ExcelPackage.Create("name.xltx")` writes an Excel template.** It wrote an ordinary workbook under that name, which Excel does not open; the same went for `.xlsm` and `.xltm`.
+- **A picture that is added many times is stored once.**
+- **A row that is refused can be started again,** and a call that throws leaves the row where it was.
+- Text such as `_x0041_` directly before a control character is no longer changed.
+- `LoadOptions.ColumnStyles` is keyed by the header, as documented now, and `DataTable` columns by caption.
+- A chart series name that starts with `=` but is no reference, a validation without a rule and similar slips are refused where they are made.
+- **`[SheetRow]` works with C# 8 on .NET Framework,** with members named after keywords, `required` members of structs, obsolete members and types whose names differ only in case. One such type used to switch off the generator for the whole project.
+- **Analyzers:** no more false warnings for code in local functions, for `AutoFitColumns()` chained to `Worksheets.Add`, for a package saved through `Workbook.Package`, or for values swapped between two sheets.
+- **On Linux and macOS** two files whose names differ only in case are two files, and a file that is replaced keeps its permissions.
+- Messages say where: the sheet and cell of a text that is too long, the folder that does not exist, what a file is when it is not an .xlsx (protected by a password, .xls, .xlsb, Word), and that a sheet is full.
+- `MaxCellTextLength` counts the characters of the text and not those of its encoding, so 32,767 takes every cell Excel writes.
+- The web sample answers 400 for a number of rows that does not fit.
+- **A `float` is written with its own digits.** 19.99f appeared in Excel as 19.98999977.
+- **A date read into a text member is ISO text**, as `ExcelRow.GetString` gives, and no longer `12/09/2025`.
+- **Plain numbers read as dates follow the workbook's date system**, also when it counts from 1904.
+- **Date formats that Excel for Chinese, Japanese, Korean and Thai stores without a code are recognised as dates.**
+- **A number at the very edge of the range of dates** reads as the number; it threw `ArgumentException`.
+- `Read<T>` reads `Uri` members, and a `char` member that holds a space.
+- **Workbooks saved as "Strict Open XML Spreadsheet" can be read.** They appeared to have no sheets. `Edit` and `OpenTemplate` refuse them and say how to save them.
+- **Form controls no longer add empty rows** after the last row of a sheet.
+- A cell stored as an ISO date keeps its clock, whatever the machine's time zone, and one that holds only a time no longer gets today's date.
+- Part names are found whatever their case.
+- Exception messages quote text from a file shortened and on one line.
+- **Items typed `object` or `dynamic` get their columns from the first item.** The sheet was empty.
+- `LoadFromAsyncEnumerable` returns the headers and the table, as `LoadFromCollection` does.
+- **A table that cannot be made is reported before any row is read,** and a refused table no longer keeps its name taken.
+- Columns inherited from a base class come before those of the class itself in every case, and a property hidden with `new` appears once.
+- **A template's formulas survive when the row they were filled down from is replaced.** Excel stores such a formula once, in its first cell; Excel then refused the file, and lost the formulas when it repaired it. The remaining cells now get the formula themselves. When editing, each of these cells reports its own formula (it was null), and the first cell can be changed (it threw).
+- **The ranges of a template grow with the data in every order of filling.** When title fields or the header row were written before the lines, the table kept its size and totals over it were wrong, without a word. Each range is now looked at on its own. A block written after a gap, such as a footer, is no longer counted as data.
+- **Dropdowns fed from another sheet, data bars, the print area, named ranges and charts over the data grow too.** Only tables, filters and plain rules did.
+- Sheets edited in one workbook can rename table columns in any order.
+- A row with only a height below a table no longer keeps the table from growing over appended rows.
+- Workbooks without a styles part can be edited and filled.
+- Editing a sheet whose cells carry certain extension markup no longer writes a damaged file.
+- `Save` can be called again after it refused a workbook in which every sheet is hidden.
+- Comments in the last rows and columns of a sheet no longer make a file Excel refuses.
+
+### Security
+
+- **A small file could cause work out of proportion to its size** by listing many sheets on one part, or many names for one compressed block. Both are refused when the file is opened, for reading, editing and templates.
+- **A sheet with a single cell in the last column of each row** no longer costs an array of 16,384 entries per row.
+- `ExcelReader.SheetNames` is one list; reading it in a loop over many sheets took quadratic time.
+- A file that lists more than 100,000 parts, or two parts with one name, is refused when it is opened.
+- **Temporary files can be read only by the account that runs the program,** also on Linux and macOS, and the system deletes them when the program stops.
+- The documentation says what to do with [values from people you do not know](https://p4software.github.io/SheetStream.NET/index.html#values-from-people-you-do-not-know).
+- Releases are published only after the tests on Windows, .NET Framework, ARM64 and macOS and the native code check, and the tool that lists their contents no longer runs with permission to sign.
 
 ## 0.7.4 (2026-12-26)
 

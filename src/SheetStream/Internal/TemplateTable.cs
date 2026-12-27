@@ -30,6 +30,9 @@ namespace SheetStream.Internal
 
         public RangeReference Range { get; }
 
+        /// <summary>True when the table ends with a totals row.</summary>
+        public bool HasTotals { get; private set; }
+
         /// <summary>True once a column has another name than in the file.</summary>
         public bool Changed { get; private set; }
 
@@ -59,6 +62,7 @@ namespace SheetStream.Internal
             var name = r.GetAttribute("displayName") ?? r.GetAttribute("name");
             if (r.LocalName != "table" || string.IsNullOrEmpty(name) || !RangeReference.TryParse(r.GetAttribute("ref"), out var range)) return null;
             if (TemplateSource.Int(r.GetAttribute("headerRowCount") ?? "1") != 1) return null;
+            var hasTotals = (TemplateSource.Int(r.GetAttribute("totalsRowCount")) ?? 0) > 0;
             var names = new List<string>();
             while (r.Read())
             {
@@ -70,7 +74,7 @@ namespace SheetStream.Internal
                 budget.ChargeText(column);
                 names.Add(column);
             }
-            return names.Count == range.ColumnCount ? new TemplateTable(part, name!, range, names.ToArray()) : null;
+            return names.Count == range.ColumnCount ? new TemplateTable(part, name!, range, names.ToArray()) { HasTotals = hasTotals } : null;
         }
 
         /// <summary>Records the text written into a header cell.</summary>

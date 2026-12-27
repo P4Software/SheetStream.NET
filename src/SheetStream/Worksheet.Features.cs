@@ -15,6 +15,7 @@ namespace SheetStream
         private readonly List<ExcelChart> _charts = new List<ExcelChart>();
         private readonly List<CellComment> _comments = new List<CellComment>();
         private readonly List<PivotTable> _pivotTables = new List<PivotTable>();
+        private readonly HashSet<(int Row, int Column)> _commentedCells = new HashSet<(int Row, int Column)>();
         private SheetProtection? _protection;
 
         // AutoFit state: widest content seen per column, in digit units (the width of one Calibri 11 digit, see
@@ -105,9 +106,8 @@ namespace SheetStream
 
         private Worksheet AutoFitCore(Func<string, bool, double>? measure, double minWidth, double maxWidth)
         {
-            if (minWidth < 0 || maxWidth > 255 || minWidth > maxWidth) throw new ArgumentOutOfRangeException(nameof(maxWidth), "Widths must satisfy 0 <= minWidth <= maxWidth <= 255.");
-            EnsureNotSealed();
-            if (_templateSource != null) throw new NotSupportedException($"Sheet '{Name}' fills a template, so its column widths come from the template.");
+            if (!(minWidth >= 0 && maxWidth <= 255 && minWidth <= maxWidth)) throw new ArgumentOutOfRangeException(nameof(maxWidth), "Widths must satisfy 0 <= minWidth <= maxWidth <= 255.");
+            EnsureCanAdd("AutoFit");
             if (_bodyStarted) throw new InvalidOperationException("AutoFitColumns must be called before the first row is written, so the rows can be measured.");
             _autoFit = true;
             _autoFitMin = minWidth;
@@ -233,9 +233,11 @@ namespace SheetStream
         /// <summary>Records a hyperlink on a cell. Called by <see cref="RowWriter"/> and <see cref="AddHyperlink"/>.</summary>
         internal void RegisterHyperlink(int row, int column, string? url, string? location, string? tooltip)
         {
-            EnsureNotSealed();
-            if (url != null && !Uri.IsWellFormedUriString(url, UriKind.RelativeOrAbsolute))
-                throw new ArgumentException($"'{url}' is not a valid URL. Encode spaces as %20.", nameof(url));
+            EnsureCanAdd("A hyperlink");
+            if (url != null) url = LinkTarget.Normalize(url, nameof(url));
+            if (location != null && location.Length > 2084)
+                throw new ArgumentException($"The link location has {location.Length:N0} characters. Excel cannot open a workbook with one of more than 2,084.", nameof(location));
+            if (tooltip != null && tooltip.Length > 255) tooltip = tooltip.Substring(0, 255); // As Excel does; it reports a longer one as damage.
             if (_hyperlinks.Count >= 65530)
                 throw new InvalidOperationException("Excel supports at most 65,530 hyperlinks per worksheet.");
             _hyperlinks.Add(new HyperlinkEntry(row, column, url, location, tooltip));
@@ -243,7 +245,8 @@ namespace SheetStream
 
         /// <summary>
         /// Attaches a web, mail or file hyperlink to a cell that is (or will be) written separately. To write a
-        /// link cell in one call use <see cref="RowWriter.WriteHyperlink"/>.
+        /// link cell in one call use <see cref="RowWriter.WriteHyperlink"/>, which also says what is accepted. A second link
+        /// for the same cell replaces the first.
         /// </summary>
         public Worksheet AddHyperlink(int row, int column, string url, string? tooltip = null)
         {
@@ -272,8 +275,8 @@ namespace SheetStream
         /// </summary>
         public DataValidation AddDataValidation(string range)
         {
-            EnsureNotSealed();
-            return new DataValidation(RangeReference.Parse(range), v => { EnsureNotSealed(); _validations.Add(v); });
+            EnsureCanAdd("A data validation");
+            return new DataValidation(this, RangeReference.Parse(range), v => { EnsureNotSealed(); _validations.Add(v); });
         }
 
         /// <summary>Adds a data validation over a rectangle given by row and column numbers.</summary>
@@ -283,7 +286,7 @@ namespace SheetStream
         /// <summary>Adds conditional formatting rules over an A1 range such as <c>"C2:C101"</c>.</summary>
         public ConditionalFormatting AddConditionalFormatting(string range)
         {
-            EnsureNotSealed();
+            EnsureCanAdd("Conditional formatting");
             var cf = new ConditionalFormatting(this, RangeReference.Parse(range));
             _conditionalFormats.Add(cf);
             return cf;
@@ -300,7 +303,7 @@ namespace SheetStream
         /// </summary>
         public Worksheet Protect(string? password = null, Action<SheetProtectionOptions>? configure = null)
         {
-            EnsureNotSealed();
+            EnsureCanAdd("Protection");
             var options = new SheetProtectionOptions();
             configure?.Invoke(options);
             _protection = new SheetProtection(password, options);
@@ -326,7 +329,7 @@ namespace SheetStream
         /// </example>
         public ExcelTable AddTable(string name, string range, IReadOnlyList<string>? columnNames = null)
         {
-            EnsureNotSealed();
+            EnsureCanAdd("A table");
             var r = RangeReference.Parse(range);
             if (r.RowCount < 2) throw new ArgumentException($"Table range {range} needs a header row and at least one data row.", nameof(range));
             foreach (var t in _tables)
@@ -335,8 +338,11 @@ namespace SheetStream
                 throw new ArgumentException($"Table '{name}' ({r}) overlaps the merged range {merge} on sheet '{Name}', and Excel does not allow merged cells in a table.", nameof(range));
             if (columnNames == null && (_headerCaptureImpossible(r.FromRow)))
                 throw new InvalidOperationException($"Row {r.FromRow} has already been written, so the header texts of table '{name}' can no longer be captured. Add the table before writing its header row, or pass columnNames.");
+            // Everything that can throw comes first: a refused table must not keep its name or a part number.
+            Workbook.EnsureTableNameFree(name);
+            var table = new ExcelTable(this, Workbook.TableCount + 1, name, r, columnNames);
             Workbook.ReserveTableName(name);
-            var table = new ExcelTable(this, ++Workbook.TableCount, name, r, columnNames);
+            Workbook.TableCount++;
             table.HeaderStillToCome = !_headerCaptureImpossible(r.FromRow);
             _tables.Add(table);
             _row.RefreshObservation(); // The header row may already be open with no cells yet.
@@ -357,7 +363,7 @@ namespace SheetStream
         public ExcelPicture AddPicture(byte[] image, int row, int column, int? widthPixels = null, int? heightPixels = null, string? name = null)
         {
             if (image == null) throw new ArgumentNullException(nameof(image));
-            EnsureNotSealed();
+            EnsureCanAdd("A picture");
             ValidateRow(row, nameof(row));
             CellReference.ColumnLetters(column);
             var (ext, w, h) = ExcelPicture.Inspect(image);
@@ -377,14 +383,26 @@ namespace SheetStream
         public ExcelPicture AddPicture(string path, int row, int column, int? widthPixels = null, int? heightPixels = null)
             => AddPicture(File.ReadAllBytes(path), row, column, widthPixels, heightPixels, Path.GetFileNameWithoutExtension(path));
 
+        /// <summary>Places an image read from a stream, from its current position to its end. See <see cref="AddPicture(byte[], int, int, int?, int?, string?)"/>.</summary>
+        public ExcelPicture AddPicture(Stream image, int row, int column, int? widthPixels = null, int? heightPixels = null, string? name = null)
+        {
+            if (image == null) throw new ArgumentNullException(nameof(image));
+            using (var bytes = new MemoryStream())
+            {
+                image.CopyTo(bytes);
+                return AddPicture(bytes.ToArray(), row, column, widthPixels, heightPixels, name);
+            }
+        }
+
         /// <summary>
         /// Adds a chart that fills the cells of <paramref name="placement"/> (e.g. <c>"E2:L20"</c>). Add series
         /// that reference data on any sheet; Excel draws the chart from the cells when the file opens.
         /// </summary>
         public ExcelChart AddChart(ChartType type, string placement)
         {
-            EnsureNotSealed();
-            var chart = new ExcelChart(type, RangeReference.Parse(placement), Name, ++Workbook.ChartCount);
+            EnsureCanAdd("A chart");
+            var chart = new ExcelChart(type, RangeReference.Parse(placement), this, Workbook.ChartCount + 1);
+            Workbook.ChartCount++;
             _charts.Add(chart);
             return chart;
         }
@@ -445,9 +463,7 @@ namespace SheetStream
 
         private PivotTable AddPivotTableCore(string name, string sourceSheet, RangeReference sourceRange, string? sourceTable, IReadOnlyList<string> headers, int row, int column)
         {
-            EnsureNotSealed();
-            if (_templateSource != null)
-                throw new NotSupportedException($"Sheet '{Name}' fills a template or an edited workbook; pivot tables can only be added to sheets written from scratch.");
+            EnsureCanAdd("A pivot table");
             ValidateRow(row, nameof(row));
             CellReference.ColumnLetters(column);
             // Construct first: the constructor validates the headers, and a failed call must not leave the
@@ -475,9 +491,12 @@ namespace SheetStream
         {
             if (text == null) throw new ArgumentNullException(nameof(text));
             if (string.IsNullOrWhiteSpace(author)) throw new ArgumentException("Author cannot be empty.", nameof(author));
-            EnsureNotSealed();
+            EnsureCanAdd("A comment");
             ValidateRow(row, nameof(row));
             CellReference.ColumnLetters(column);
+            if (text.Length > CellText.MaxLength) throw new ArgumentException($"The comment has {text.Length:N0} characters. Excel cannot open a workbook with more than {CellText.MaxLength:N0} in one.", nameof(text));
+            if (!_commentedCells.Add((row, column)))
+                throw new ArgumentException($"Cell {CellReference.ToA1(row, column)} on sheet '{Name}' already has a comment, and Excel allows one.", nameof(row));
             if (_comments.Count >= 1023) throw new InvalidOperationException("SheetStream supports up to 1,023 comments per worksheet.");
             _comments.Add(new CellComment(row, column, text, author));
             return this;

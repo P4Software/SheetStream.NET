@@ -85,14 +85,18 @@ namespace SheetStream
             {
                 var r0 = c.Row - 1;
                 var c0 = c.Column - 1;
-                var top = r0 > 0 ? r0 - 1 : 0;
+                // The box spans two columns and four rows beside the cell. All of it has to be on the sheet: at the last
+                // columns and rows it moves back, or Excel does not open the workbook.
+                var right = System.Math.Min(c0 + 3, CellReference.MaxColumns - 1);
+                var bottom = System.Math.Min(System.Math.Max(r0 - 1, 0) + 4, CellReference.MaxRows - 1);
+                var top = bottom - 4;
                 vml.Append("<v:shape id=\"_x0000_s").Append(shapeId++.ToString(CultureInfo.InvariantCulture)).Append("\" type=\"#_x0000_t202\" ");
                 vml.Append("style=\"position:absolute;margin-left:59.25pt;margin-top:1.5pt;width:108pt;height:59.25pt;z-index:1;visibility:hidden\" ");
                 vml.Append("fillcolor=\"#ffffe1\" o:insetmode=\"auto\">");
                 vml.Append("<v:fill color2=\"#ffffe1\"/><v:shadow on=\"t\" color=\"black\" obscured=\"t\"/><v:path o:connecttype=\"none\"/>");
                 vml.Append("<v:textbox style=\"mso-direction-alt:auto\"><div style=\"text-align:left\"></div></v:textbox>");
                 vml.Append("<x:ClientData ObjectType=\"Note\"><x:MoveWithCells/><x:SizeWithCells/>");
-                vml.Append("<x:Anchor>").Append(c0 + 1).Append(", 15, ").Append(top).Append(", 10, ").Append(c0 + 3).Append(", 15, ").Append(top + 4).Append(", 4</x:Anchor>");
+                vml.Append("<x:Anchor>").Append(right - 2).Append(", 15, ").Append(top).Append(", 10, ").Append(right).Append(", 15, ").Append(bottom).Append(", 4</x:Anchor>");
                 vml.Append("<x:AutoFill>False</x:AutoFill><x:Row>").Append(r0).Append("</x:Row><x:Column>").Append(c0).Append("</x:Column></x:ClientData>");
                 vml.Append("</v:shape>");
             }

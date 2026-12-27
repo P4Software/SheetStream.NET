@@ -52,6 +52,18 @@ public class PackageNeverSavedTests
     ");
 
     [Fact]
+    public Task Save_through_the_workbook_counts() => Verify(@"
+        using var a = ExcelPackage.Create(""a.xlsx"");
+        a.Workbook.Package.Save();
+        using var b = ExcelPackage.Create(""b.xlsx"");
+        var wb = b.Workbook;
+        wb.Package.Save();
+        using var c = {|SS0004:ExcelPackage.Create(""c.xlsx"")|};
+        var unsaved = c.Workbook;
+        unsaved.Worksheets.Add(""Data"");
+    ");
+
+    [Fact]
     public Task Save_on_one_branch_is_enough_to_stay_silent() => Verify(@"
         using var package = ExcelPackage.Create(""report.xlsx"");
         package.Workbook.Worksheets.Add(""Data"").Row().WriteCell(1);

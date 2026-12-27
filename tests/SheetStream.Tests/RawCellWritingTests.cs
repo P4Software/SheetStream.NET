@@ -454,6 +454,10 @@ public class RawCellWritingTests
                     w.WriteEndElement();
                 }
 
+                // The double whose text is the shortest text of the float.
+                static double FloatDigits(float value)
+                    => value == 0 ? value : double.Parse(value.ToString("R", System.Globalization.CultureInfo.InvariantCulture), System.Globalization.CultureInfo.InvariantCulture);
+
                 void Number(double value, CellStyle? style)
                 {
                     if (double.IsNaN(value) || double.IsInfinity(value))
@@ -474,7 +478,7 @@ public class RawCellWritingTests
                         case ScriptKind.Int: Begin(style, null); Value(x => x.WriteValue((int)cell.Integer)); break;
                         case ScriptKind.Long: Begin(style, null); Value(x => x.WriteValue(cell.Integer)); break;
                         case ScriptKind.Double: Number(cell.Number, style); break;
-                        case ScriptKind.Float: Number((double)(float)cell.Number, style); break;
+                        case ScriptKind.Float: Number(FloatDigits((float)cell.Number), style); break;
                         case ScriptKind.Decimal: Begin(style, null); Value(x => x.WriteValue(cell.Money)); break;
                         case ScriptKind.Date:
                         {

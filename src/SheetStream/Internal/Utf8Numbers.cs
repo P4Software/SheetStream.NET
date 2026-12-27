@@ -197,7 +197,13 @@ namespace SheetStream.Internal
             if (value.TryFormat(buffer.AsSpan(offset), out var written, "R", CultureInfo.InvariantCulture)) return written;
 #endif
             // netstandard2.0 cannot format into a buffer. This is the same text XmlWriter.WriteValue(double) wrote.
-            return CopyAscii(XmlConvert.ToString(value), buffer, offset);
+            var text = XmlConvert.ToString(value);
+#if !NET8_0_OR_GREATER
+            // On .NET Framework that text sometimes reads back as the neighbouring number; seventeen digits never do.
+            if (double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var back) && back != value)
+                text = value.ToString("G17", CultureInfo.InvariantCulture);
+#endif
+            return CopyAscii(text, buffer, offset);
         }
 
         /// <summary>Writes <paramref name="value"/> in invariant culture, as <see cref="XmlConvert.ToString(decimal)"/> does.</summary>

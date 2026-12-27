@@ -4,8 +4,10 @@ using System.Xml.Linq;
 using DocumentFormat.OpenXml;
 using DocumentFormat.OpenXml.Packaging;
 using DocumentFormat.OpenXml.Validation;
+#if NET8_0_OR_GREATER
 using Microsoft.AspNetCore.Http;
 using SheetStream.AspNetCore;
+#endif
 using SheetStream.Reading;
 using SheetStream.Styles;
 
@@ -63,12 +65,7 @@ public class ReviewFixes071Tests
         return output.ToArray();
     }
 
-    private static void AssertValid(byte[] workbook)
-    {
-        using var doc = SpreadsheetDocument.Open(new MemoryStream(workbook), false);
-        var errors = new OpenXmlValidator(FileFormatVersions.Office2016).Validate(doc).ToList();
-        Assert.True(errors.Count == 0, string.Join(Environment.NewLine, errors.Select(e => $"{e.Path?.PartUri} {e.Path?.XPath}: {e.Description}")));
-    }
+    private static void AssertValid(byte[] workbook) => PackageCheck.Open(workbook).Dispose();
 
     private static byte[] Simple() => ExcelPackage.CreateBytes(wb =>
     {
@@ -79,6 +76,8 @@ public class ReviewFixes071Tests
 
     // ---- Asynchronous builders ------------------------------------------------------------------------------------
 
+#if NET8_0_OR_GREATER
+#if NET8_0_OR_GREATER
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -92,6 +91,7 @@ public class ReviewFixes071Tests
 
         using var reader = ExcelReader.Open(new MemoryStream(((MemoryStream)context.Response.Body).ToArray()));
         Assert.Equal("here", reader.ReadRows("Late").Single()[0]);
+#endif
     }
 
 #pragma warning disable CS0618 // The overload exists to catch this mistake.
@@ -113,6 +113,7 @@ public class ReviewFixes071Tests
             wb.Worksheets.Add("Late");
         }
     }
+#endif
 
     [Fact]
     public void CreateBytes_AcceptsAnAsyncBuilderThatHasFinished_AndRethrowsItsOwnException()
@@ -219,7 +220,7 @@ public class ReviewFixes071Tests
     [InlineData("Name", null)]
     public void ASheetThatFailsToFinish_MakesSaveFail_AndNothingReachesTheTarget(string first, string? second)
     {
-        var directory = Directory.CreateTempSubdirectory("ss071");
+        var directory = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "ss071" + Guid.NewGuid().ToString("N")));
         try
         {
             var path = Path.Combine(directory.FullName, "out.xlsx");
@@ -369,7 +370,7 @@ public class ReviewFixes071Tests
     [InlineData(Sheet, "in.xlsx", "out.xlsx", Sheet)]
     public void TheCopy_IsDeclaredAsWhatItsExtensionSays(string sourceType, string input, string output, string expected)
     {
-        var directory = Directory.CreateTempSubdirectory("ss071");
+        var directory = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "ss071" + Guid.NewGuid().ToString("N")));
         try
         {
             var source = Path.Combine(directory.FullName, input);
@@ -399,7 +400,7 @@ public class ReviewFixes071Tests
     [Fact]
     public void AWorkbookWithMacros_IsNotWrittenToAFileTypeThatCannotHoldThem()
     {
-        var directory = Directory.CreateTempSubdirectory("ss071");
+        var directory = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "ss071" + Guid.NewGuid().ToString("N")));
         try
         {
             var source = Path.Combine(directory.FullName, "in.xlsm");
