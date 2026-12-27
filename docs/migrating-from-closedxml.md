@@ -126,7 +126,7 @@ foreach (var row in reader.ReadRows("Orders"))
 | `wb.SaveAs("file.xlsx")` | `ExcelPackage.Create("file.xlsx")` … `package.Save()` |
 | `wb.Worksheets.Add("Name")` | `package.Workbook.Worksheets.Add("Name")` |
 | `ws.Cell(r, c).Value = v` | `sheet.Row(r).WriteCell(v)` in order, or `sheet.Cells[r, c].Value = v` |
-| `ws.Cell(r, c).FormulaA1 = "SUM(A1:A9)"` | `row.WriteFormula("SUM(A1:A9)")`; English form: a `;` between arguments, a decimal comma outside a function or an unpaired parenthesis throws |
+| `ws.Cell(r, c).FormulaA1 = "SUM(A1:A9)"` | `row.WriteFormula("SUM(A1:A9)")`; English form: a `;` between arguments, a decimal comma outside a function, an unpaired parenthesis or a missing value (`A1+`) throws |
 | `cell.Style.Font.Bold = true` | `var bold = Styles.Create(o => o.Font.Bold = true);` then `WriteCell(v, bold)` |
 | `cell.Style.Fill.BackgroundColor = XLColor.Cyan` | `Styles.Create(o => o.Fill.BackgroundColor = "#00FFFF")` |
 | `cell.Style.Font.FontColor = XLColor.DarkBlue` | `Styles.Create(o => o.Font.Color = "#00008B")` |

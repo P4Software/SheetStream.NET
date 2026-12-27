@@ -1030,8 +1030,8 @@ namespace SheetStream
         /// already know it.
         /// </summary>
         /// <exception cref="ArgumentException">
-        /// The formula has <c>;</c> between arguments, a decimal comma outside a function, or a parenthesis, bracket or
-        /// quote without its partner. Write the English form: <c>SUM(A1,B1)*1.21</c>.
+        /// The formula has <c>;</c> between arguments, a decimal comma outside a function, a parenthesis, bracket or
+        /// quote without its partner, or an operator without a value (<c>A1+</c>). Write the English form: <c>SUM(A1,B1)*1.21</c>.
         /// </exception>
         public RowWriter WriteFormula(string formula, CellStyle? style = null)
         {
