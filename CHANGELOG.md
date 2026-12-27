@@ -2,7 +2,7 @@
 
 All notable changes to SheetStream. Versions follow [Semantic Versioning](https://semver.org/).
 
-## 0.7.3 (unreleased)
+## 0.7.3 (2026-12-26)
 
 ### Fixed
 
