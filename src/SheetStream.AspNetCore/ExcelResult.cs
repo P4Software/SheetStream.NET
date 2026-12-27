@@ -82,12 +82,30 @@ namespace SheetStream.AspNetCore
             return new ExcelResult(fileName, (wb, _) => { build(wb); return Task.CompletedTask; }, options);
         }
 
+        /// <summary>
+        /// Returns a download built asynchronously. Use the overload that also takes a cancellation token where you can, so
+        /// that a closed browser tab stops the export.
+        /// </summary>
+        /// <remarks>Without this overload <c>async wb => ...</c> compiled as <c>async void</c> and an empty workbook was sent.</remarks>
+        public static ExcelResult Excel(string fileName, Func<Workbook, Task> build, PackageOptions? options = null)
+        {
+            if (build == null) throw new ArgumentNullException(nameof(build));
+            return new ExcelResult(fileName, (wb, _) => build(wb), options);
+        }
+
         /// <summary>Returns a download built asynchronously, e.g. from a database query.</summary>
         public static ExcelResult Excel(string fileName, Func<Workbook, CancellationToken, Task> build, PackageOptions? options = null)
             => new ExcelResult(fileName, build, options);
 
         /// <summary>Lets callers write <c>Results.Extensions.Excel(...)</c> alongside the built-in results.</summary>
         public static ExcelResult Excel(this IResultExtensions extensions, string fileName, Action<Workbook> build, PackageOptions? options = null)
+        {
+            if (extensions == null) throw new ArgumentNullException(nameof(extensions));
+            return Excel(fileName, build, options);
+        }
+
+        /// <summary>Async form of <c>Results.Extensions.Excel(...)</c> without a cancellation token.</summary>
+        public static ExcelResult Excel(this IResultExtensions extensions, string fileName, Func<Workbook, Task> build, PackageOptions? options = null)
         {
             if (extensions == null) throw new ArgumentNullException(nameof(extensions));
             return Excel(fileName, build, options);

@@ -92,6 +92,8 @@ namespace SheetStream
             Require(style);
             var needsTwo = op == ConditionalOperator.Between || op == ConditionalOperator.NotBetween;
             if (needsTwo && value2 == null) throw new ArgumentException("Between and NotBetween need a second value.", nameof(value2));
+            FormulaText.EnsureWellFormed(value1, nameof(value1));
+            if (needsTwo) FormulaText.EnsureWellFormed(value2!, nameof(value2));
             return Add((w, p) =>
             {
                 Start(w, "cellIs", p, style);
@@ -110,6 +112,7 @@ namespace SheetStream
         {
             if (string.IsNullOrWhiteSpace(formula)) throw new ArgumentException("Formula cannot be empty.", nameof(formula));
             Require(style);
+            FormulaText.EnsureWellFormed(formula, nameof(formula));
             return Add((w, p) =>
             {
                 Start(w, "expression", p, style);
@@ -266,9 +269,10 @@ namespace SheetStream
             return this;
         }
 
-        private static void Require(DifferentialStyle style)
+        private void Require(DifferentialStyle style)
         {
             if (style == null) throw new ArgumentNullException(nameof(style), "Create one with workbook.Styles.CreateDifferential(...).");
+            _sheet.Workbook.Styles.RequireOwn(style, nameof(style));
         }
 
         private static void Start(XmlWriter w, string type, int priority, DifferentialStyle? style)

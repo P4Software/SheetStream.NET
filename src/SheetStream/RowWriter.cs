@@ -89,6 +89,7 @@ namespace SheetStream
         // True when the sheet wants each cell's display text (AutoFit, or a table header being captured).
         // Computed once per row so the common path pays a single bool test per cell.
         private bool _observe;
+        private bool _tableHeaderRow;   // The row holds the header cells of a table, which must be text.
 
         // True when a cell of this row needs nothing but its own bytes: no row style, no address on every cell, no display text
         // wanted, no cached result to record. The common text cell tests this one flag instead of four.
@@ -99,6 +100,8 @@ namespace SheetStream
         private bool _cache;
 
         private CellStyle? _rowStyle;
+        private StyleSheet? _styles;    // The workbook's styles: a style of another workbook is refused.
+        private bool _date1904;         // The workbook (a template or an edited file) counts dates from 1904.
         private int _lastStyleId;
 
         // Row style combined with a date / date-time / duration format, derived once per row on first use.
@@ -150,6 +153,7 @@ namespace SheetStream
         {
             if (!IsOpen) return;
             _observe = _sheet.ShouldObserveRow(RowIndex);
+            _tableHeaderRow = _sheet.IsTableHeaderRow(RowIndex);
             _plainRow = _rowStyle == null && !_alwaysWriteReference && !_observe && !_cache;
         }
 
@@ -174,13 +178,18 @@ namespace SheetStream
             _rowStyle = style != null && !style.IsDefault ? style : null;
             _rowDateStyle = _rowDateTimeStyle = _rowDurationStyle = null;
             _observe = _sheet.ShouldObserveRow(rowIndex);
+            _tableHeaderRow = _observe && _sheet.IsTableHeaderRow(rowIndex);
             _cache = _sheet.IsCachingFormulaResults;
             _plainRow = _rowStyle == null && !_alwaysWriteReference && !_observe && !_cache;
             _rowDigitsLength = Utf8Numbers.Format(rowIndex, _rowDigits, 0);
 
-            // Checked before the row is marked open, so a bad height leaves nothing half written.
+            _styles = workbook.Styles;
+            _date1904 = workbook.Template != null && workbook.Template.Date1904;
+
+            // Checked before the row is marked open, so a bad height or style leaves nothing half written.
             if (options != null)
             {
+                _styles.RequireOwn(style, nameof(options));
                 var h = options.Height;
                 if (h.HasValue && (h.Value < 0 || h.Value > 409)) throw new ArgumentOutOfRangeException(nameof(options), h.Value, "Row height must be between 0 and 409 points.");
             }
@@ -812,8 +821,10 @@ namespace SheetStream
             CellText.EnsureFits((text ?? url).Length, nameof(text));
             EnsureOpen();
             EnsureColumn(); // A link registered for a column the cell cannot be written to would be left behind and break the save.
+            _styles!.RequireOwn(style, nameof(style)); // Likewise.
+            style ??= _styles.Hyperlink;
             _sheet.RegisterHyperlink(RowIndex, NextColumn, url, null, tooltip);
-            return WriteCell(text ?? url, style ?? _sheet.Workbook.Styles.Hyperlink);
+            return WriteCell(text ?? url, style);
         }
 
         /// <summary>Writes a text cell that jumps to a place in this workbook, e.g. <c>"'Summary'!A1"</c>.</summary>
@@ -823,8 +834,10 @@ namespace SheetStream
             CellText.EnsureFits((text ?? location).Length, nameof(text));
             EnsureOpen();
             EnsureColumn();
+            _styles!.RequireOwn(style, nameof(style));
+            style ??= _styles.Hyperlink;
             _sheet.RegisterHyperlink(RowIndex, NextColumn, null, location.TrimStart('#'), tooltip);
-            return WriteCell(text ?? location, style ?? _sheet.Workbook.Styles.Hyperlink);
+            return WriteCell(text ?? location, style);
         }
 
         /// <summary>Writes a numeric cell. NaN and infinities become the <c>#NUM!</c> error, which is what Excel shows for them.</summary>
@@ -832,6 +845,7 @@ namespace SheetStream
         {
             EnsureOpen();
             if (double.IsNaN(value) || double.IsInfinity(value)) return WriteError("#NUM!", style);
+            if (_tableHeaderRow && _sheet.IsTableHeaderCell(RowIndex, NextColumn, out var header)) return WriteCell(header ?? HeaderText(value, style), style);
             BeginCellRaw(style, null);
             AppendFixed(ValueOpen);
             AppendNumber(value);
@@ -848,6 +862,7 @@ namespace SheetStream
         public RowWriter WriteCell(int value, CellStyle? style = null)
         {
             EnsureOpen();
+            if (_tableHeaderRow && _sheet.IsTableHeaderCell(RowIndex, NextColumn, out var header)) return WriteCell(header ?? HeaderText(value, style), style);
             BeginCellRaw(style, null);
             AppendFixed(ValueOpen);
             AppendInteger(value);
@@ -861,6 +876,7 @@ namespace SheetStream
         public RowWriter WriteCell(long value, CellStyle? style = null)
         {
             EnsureOpen();
+            if (_tableHeaderRow && _sheet.IsTableHeaderCell(RowIndex, NextColumn, out var header)) return WriteCell(header ?? HeaderText(value, style), style);
             BeginCellRaw(style, null);
             AppendFixed(ValueOpen);
             AppendInteger(value);
@@ -874,6 +890,7 @@ namespace SheetStream
         public RowWriter WriteCell(decimal value, CellStyle? style = null)
         {
             EnsureOpen();
+            if (_tableHeaderRow && _sheet.IsTableHeaderCell(RowIndex, NextColumn, out var header)) return WriteCell(header ?? HeaderText(value, style), style);
             BeginCellRaw(style, null);
             AppendFixed(ValueOpen);
             AppendNumber(value);
@@ -887,6 +904,7 @@ namespace SheetStream
         public RowWriter WriteCell(bool value, CellStyle? style = null)
         {
             EnsureOpen();
+            if (_tableHeaderRow && _sheet.IsTableHeaderCell(RowIndex, NextColumn, out var header)) return WriteCell(header ?? HeaderText(value, style), style);
             BeginCellRaw(style, TypeBoolean);
             AppendFixed(value ? BooleanTrue : BooleanFalse);
             if (_cache) _sheet.RecordText(RowIndex, NextColumn); // Booleans do not take part in SUM/AVERAGE over a range.
@@ -902,6 +920,7 @@ namespace SheetStream
         public RowWriter WriteCell(DateTime value, CellStyle? style = null)
         {
             EnsureOpen();
+            if (_tableHeaderRow && _sheet.IsTableHeaderCell(RowIndex, NextColumn, out var header)) return WriteCell(header ?? HeaderText(value, style), style);
             var styles = _sheet.Workbook.Styles;
             CellStyle effective;
             if (style != null) effective = style;
@@ -910,7 +929,7 @@ namespace SheetStream
             else if (value.TimeOfDay == TimeSpan.Zero) effective = _rowDateStyle ??= styles.WithNumberFormat(_rowStyle, "mm-dd-yy");
             else effective = _rowDateTimeStyle ??= styles.WithNumberFormat(_rowStyle, "m/d/yy h:mm");
             // Not ToOADate: Excel's serials differ from OLE dates before 1 March 1900 (see ExcelDate).
-            var serial = ExcelDate.ToSerial(value);
+            var serial = ExcelDate.ToSerial(value, _date1904);
             BeginCellRaw(effective, null);
             AppendFixed(ValueOpen);
             AppendNumber(serial);
@@ -928,6 +947,7 @@ namespace SheetStream
         public RowWriter WriteCell(TimeSpan value, CellStyle? style = null)
         {
             EnsureOpen();
+            if (_tableHeaderRow && _sheet.IsTableHeaderCell(RowIndex, NextColumn, out var header)) return WriteCell(header ?? HeaderText(value, style), style);
             var styles = _sheet.Workbook.Styles;
             var effective = style ?? (_rowStyle == null ? styles.DurationStyle : _rowDurationStyle ??= styles.WithNumberFormat(_rowStyle, NumberFormats.Duration));
             BeginCellRaw(effective, null);
@@ -1009,9 +1029,14 @@ namespace SheetStream
         /// ExcelReader, other libraries) show it. Pass the value yourself with the other overloads when you
         /// already know it.
         /// </summary>
+        /// <exception cref="ArgumentException">
+        /// The formula has <c>;</c> between arguments, a decimal comma outside a function, a parenthesis, bracket or
+        /// quote without its partner, or an operator without a value (<c>A1+</c>). Write the English form: <c>SUM(A1,B1)*1.21</c>.
+        /// </exception>
         public RowWriter WriteFormula(string formula, CellStyle? style = null)
         {
             var text = PrepareFormula(formula);
+            RefuseHeaderFormula();
             if (_cache && _sheet.TryEvaluateFormula(text, RowIndex, NextColumn, out var value))
                 return WriteFormulaWithNumber(text, value, style);
             BeginCellRaw(style, null);
@@ -1034,6 +1059,7 @@ namespace SheetStream
         /// <summary>Shared by the explicit cached-value overload and the evaluator path; <paramref name="text"/> is already prepared.</summary>
         private RowWriter WriteFormulaWithNumber(string text, double cachedValue, CellStyle? style)
         {
+            RefuseHeaderFormula();
             // NaN and the infinities are not results Excel can store, and the text a double formats to for them
             // differs between .NET and .NET Standard. No value is better than a wrong one: the formula stays and
             // Excel calculates it on open, the same as for a formula written without a result.
@@ -1092,6 +1118,7 @@ namespace SheetStream
         public RowWriter WriteFormula(string formula, bool cachedValue, CellStyle? style = null)
         {
             var text = PrepareFormula(formula);
+            RefuseHeaderFormula();
             BeginCellRaw(style, TypeBoolean);
             AppendFormula(text);
             EnsureRoom(CellReserve);
@@ -1105,11 +1132,13 @@ namespace SheetStream
         private string PrepareFormula(string formula)
         {
             if (string.IsNullOrWhiteSpace(formula)) throw new ArgumentException("Formula cannot be empty.", nameof(formula));
+            FormulaText.EnsureWellFormed(formula, nameof(formula));
             EnsureOpen();
             EnsureColumn(); // Before the workbook is marked as holding formulas: a refused formula leaves nothing behind.
             _sheet.Workbook.HasFormulas = true;
             var text = formula.Trim();
-            return text[0] == '=' ? text.Substring(1) : text;
+            if (text[0] == '=') text = text.Substring(1);
+            return _sheet.Workbook.TemplateColumns is TableColumnUses columns ? columns.FollowCaller(text, _sheet.Name) : text;
         }
 
         /// <summary>Appends the closing <c>&gt;</c> of the cell's start tag and its <c>&lt;f&gt;</c> element.</summary>
@@ -1143,6 +1172,7 @@ namespace SheetStream
             if (_w == null) throw new InvalidOperationException("Raw cells belong to edited workbooks, whose rows are written through an XML writer.");
 
             EnsureColumn();
+            _styles!.RequireOwn(style, nameof(style));
             FlushStaged();
             _w.WriteStartElement("c");
             // The rules for the address and the style are those of BeginCellRaw; keep the two in step.
@@ -1163,6 +1193,7 @@ namespace SheetStream
 
         private RowWriter WriteError(string errorCode, CellStyle? style)
         {
+            if (_tableHeaderRow && _sheet.IsTableHeaderCell(RowIndex, NextColumn, out var header)) return WriteCell(header ?? HeaderText(errorCode, style), style);
             BeginCellRaw(style, TypeError);
             AppendFixed(ValueOpen);
             AppendText(errorCode);
@@ -1171,6 +1202,19 @@ namespace SheetStream
             if (_cache) _sheet.RecordText(RowIndex, NextColumn);
             EndCellRaw(errorCode);
             return this;
+        }
+
+        /// <summary>The text of a value in the header cell of a table, which Excel only accepts as text.</summary>
+        private string HeaderText(object value, CellStyle? style) => _styles!.HeaderText(value, (style ?? _rowStyle)?.Id ?? 0, _date1904);
+
+        /// <summary>
+        /// Refuses a formula in the header cell of a table unless its result is given as text: Excel compares the stored
+        /// result with the column's name when it opens the file.
+        /// </summary>
+        private void RefuseHeaderFormula()
+        {
+            if (_tableHeaderRow && _sheet.IsTableHeaderCell(RowIndex, NextColumn, out _))
+                throw new InvalidOperationException($"Cell {CellReference.ToA1(RowIndex, NextColumn)} on sheet '{_sheet.Name}' is a header of a table and must hold text. Write the text itself, or give the formula's result as text: WriteFormula(formula, \"text\").");
         }
 
         /// <summary>
@@ -1248,6 +1292,7 @@ namespace SheetStream
         private void BeginCellRaw(CellStyle? style, byte[]? typeAttribute)
         {
             EnsureColumn();
+            _styles!.RequireOwn(style, nameof(style)); // Before anything of the cell is staged.
 
             // One check per cell guarantees room for everything fixed in it (see CellReserve).
             // The row is no longer empty from here on, also if the flush below fails: the row's '>' may already be

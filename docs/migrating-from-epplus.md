@@ -13,7 +13,7 @@ This guide converts a real exporter, taken from a production SaaS app, from EPPl
 |---|---|
 | Builds the whole workbook in memory, then saves it | Streams rows into the file as you write them |
 | `ws.Cells[r, c]` in any order | `ws.Row(r).WriteCell(...)` left to right, rows ascending (or `ws.Cells[r, c]` for small, irregular sheets) |
-| `cell.Style.Font.Bold = true` on every cell | Create a style once with `Styles.Create(...)`, pass it to each cell |
+| `cell.Style.Font.Bold = true` on every cell | Create a style once per workbook with `Styles.Create(...)`, pass it to each cell |
 | Column widths any time | Column widths before the first row, or call `AutoFitColumns()` first |
 | Commercial licence for business use (EPPlus 5+) | MIT |
 
@@ -75,7 +75,7 @@ public Task<byte[]> ExportToExcelAsync(QueryResultDto result)
 {
     var bytes = ExcelPackage.CreateBytes(wb =>
     {
-        // Styles are created once and reused; SheetStream de-duplicates them in the file.
+        // Styles are created once per workbook and reused; SheetStream de-duplicates them in the file.
         var header = wb.Styles.Create(o =>
         {
             o.Font.Bold = true;
@@ -121,7 +121,7 @@ public Task<byte[]> ExportToExcelAsync(QueryResultDto result)
 
 What changed:
 
-1. **Styles are values, not per-cell mutations.** EPPlus sets seven style properties per header cell; SheetStream creates `header` once. For a 100,000-row export that is the difference between millions of style operations and a handful.
+1. **Styles are values, not per-cell mutations.** EPPlus sets seven style properties per header cell; SheetStream creates `header` once. A style belongs to its workbook, so create it inside the export and not in a static field. For a 100,000-row export that is the difference between millions of style operations and a handful.
 2. **Rows stream.** Nothing is held in memory, so the same code handles 10 rows or 1,000,000.
 3. **AutoFit and freeze are declared up front.** SheetStream writes column widths before the data, so `AutoFitColumns()` is called first and measures the rows as they stream past.
 4. **No `System.Drawing`.** Colours are `"#RRGGBB"` strings or `Colors.Rgb(r, g, b)`, so the code runs on Linux containers without libgdiplus.
@@ -153,11 +153,11 @@ The file is built into a temporary file and streamed to the response, so memory 
 | `ws.Cells[1, 1, 1, n].Style.Font.Bold = true` on a header row | `var bold = Styles.Create(o => o.Font.Bold = true); ws.Row(1).WriteCells(bold, headers)` |
 | `ws.Cells[ws.Dimension.Address].AutoFitColumns()` at the end | `ws.AutoFitColumns()` **before the first row** (it measures rows as they stream) |
 | `ws.Cells[r, c].Value = v` | `ws.Row(r).WriteCell(v)` or `ws.Cells[r, c].Value = v` |
-| `ws.Cells[r, c].Formula = "SUM(A1:A9)"` | `row.WriteFormula("SUM(A1:A9)")` |
+| `ws.Cells[r, c].Formula = "SUM(A1:A9)"` | `row.WriteFormula("SUM(A1:A9)")`; English form: a `;` between arguments, a decimal comma outside a function, an unpaired parenthesis or a missing value (`A1+`) throws |
 | `cell.Style.Numberformat.Format = "0.00%"` | `Styles.Create(o => o.NumberFormat = "0.00%")` |
 | `cell.Style.Border.BorderAround(ExcelBorderStyle.Thin)` | `Styles.Create(o => o.Border.Style = BorderStyle.Thin)` |
 | `ws.Column(2).Width = 20` | `ws.Column(2).SetWidth(20)` |
-| `ws.Cells["A1:D1"].Merge = true` | `ws.MergeCells("A1:D1")` |
+| `ws.Cells["A1:D1"].Merge = true` | `ws.MergeCells("A1:D1")`; overlapping merges throw |
 | `ws.Cells["A1:D1"].AutoFilter = true` | `ws.AutoFilter(1, 1, 4)` |
 | `ws.Tables.Add(ws.Cells["A1:D20"], "Sales")` | `ws.AddTable("Sales", "A1:D20")` |
 | `ws.ConditionalFormatting.AddLessThan(range)` | `ws.AddConditionalFormatting("D2:D20").CellValue(ConditionalOperator.LessThan, "0", style)` |

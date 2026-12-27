@@ -62,12 +62,12 @@ app.MapGet("/sales.xlsx", (SalesService sales) => ExcelResults.Excel("sales.xlsx
 | File name | Sent as an attachment. `.xlsx` is added when the name you pass does not end in it. Non-ASCII names are sent through `filename*`, so `Reporte año 2026` arrives intact |
 | `Content-Length` | Always set, because the file is complete before the first byte is sent. Browsers show real download progress |
 | Memory | Flat. The workbook is written to a temporary file, then copied to the response asynchronously; the file is deleted when the request ends |
-| Cancellation | The asynchronous overload passes you the request's cancellation token. Hand it to your query so a closed browser tab stops the export |
+| Cancellation | The asynchronous overload `async (wb, ct) => ...` passes you the request's cancellation token (`async wb => ...` works too, without one). Hand it to your query so a closed browser tab stops the export |
 | Errors | An exception in your delegate happens before anything is sent, so the client gets your normal error response, not a truncated file |
 
 ## Options
 
-Both overloads take an optional `PackageOptions`, the same class the core library uses. The setting most worth knowing for web exports:
+Every overload takes an optional `PackageOptions`, the same class the core library uses. The setting most worth knowing for web exports:
 
 ```csharp
 // About twice as fast to produce, in exchange for larger files (about a quarter larger on .NET 8, about 80% on .NET 10).

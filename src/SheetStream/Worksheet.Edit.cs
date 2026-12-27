@@ -74,6 +74,63 @@ namespace SheetStream
                     lastRow = LoadRow(r, lastRow, context, limit, ref count);
                 }
             }
+            NoteFilledHeaders();
+        }
+
+        /// <summary>
+        /// Settles the column names of the sheet's tables from the header cells as they are now, before any row is written:
+        /// formulas above the table must already get the new names. A header cell set to a number or a date becomes text.
+        /// </summary>
+        private void PrepareEditedHeaders()
+        {
+            if (_templateTables == null) return;
+            foreach (var table in _templateTables)
+            {
+                _buffer!.TryGetValue(table.Range.FromRow, out var cells);
+                for (var column = table.Range.FromColumn; column <= table.Range.ToColumn; column++)
+                {
+                    if (cells == null || !cells.TryGetValue(column, out var cell) || cell.RawInner != null) continue; // Missing, or as it was.
+                    if (cell.Formula != null)
+                        throw new InvalidOperationException($"Cell {CellReference.ToA1(table.Range.FromRow, column)} on sheet '{Name}' is a header of table '{table.Name}' and must hold text, not a formula. Excel cannot open the workbook otherwise.");
+                    if (cell.Value == null || cell.Value is DBNull || cell.Value is CellStyle) continue; // Nothing, or refused when it is written.
+                    if (!(cell.Value is RichText) && !(cell.Value is RichText[]))
+                        cell.Value = Workbook.Styles.HeaderText(cell.Value, cell.Style?.Id ?? 0, _templateSource!.Date1904);
+                    table.HeaderWritten(column, CellText.PlainText(cell.Value));
+                }
+                // A header that was already empty in the file is not this edit's doing.
+                table.Complete(Workbook.TemplateColumns!, Name, column =>
+                    _filledHeaders!.Contains((table.Range.FromRow, column))
+                    && (cells == null || !cells.TryGetValue(column, out var cell) || cell.RawInner == null));
+            }
+        }
+
+        private HashSet<(int Row, int Column)>? _filledHeaders; // Table header cells that had content when the sheet was loaded.
+
+        private void NoteFilledHeaders()
+        {
+            if (_templateTables == null) return;
+            _filledHeaders = new HashSet<(int, int)>();
+            foreach (var table in _templateTables)
+                if (_buffer!.TryGetValue(table.Range.FromRow, out var cells))
+                    for (var column = table.Range.FromColumn; column <= table.Range.ToColumn; column++)
+                        if (cells.TryGetValue(column, out var cell) && cell.RawInner!.Length > 0) _filledHeaders.Add((table.Range.FromRow, column));
+        }
+
+        /// <summary>Puts the new names of table columns into the formula of a cell that is otherwise written as it was.</summary>
+        private void FollowRenamedColumns(BufferedCell cell)
+        {
+            var formula = FollowTemplateFormula(cell.Formula!);
+            if (ReferenceEquals(formula, cell.Formula)) return;
+            // The first f element; attribute values cannot hold a bare '>', because the loader escaped them.
+            var inner = cell.RawInner!;
+            var start = inner.IndexOf("<f>", StringComparison.Ordinal);
+            if (start < 0) start = inner.IndexOf("<f ", StringComparison.Ordinal);
+            start = inner.IndexOf('>', start) + 1;
+            var end = inner.IndexOf("</f>", start, StringComparison.Ordinal);
+            var sb = new StringBuilder(inner.Length + 32).Append(inner, 0, start);
+            AppendEscapedText(sb, formula);
+            cell.RawInner = sb.Append(inner, end, inner.Length - end).ToString();
+            cell.Formula = formula;
         }
 
         /// <summary>Everything the cell loader needs to turn stored text into typed values.</summary>
@@ -212,7 +269,7 @@ namespace SheetStream
             {
                 RawType = type,
                 RawAttributes = extra,
-                Style = styleIndex > 0 ? new CellStyle(styleIndex) : null,
+                Style = styleIndex > 0 ? new CellStyle(Workbook.Styles, styleIndex) : null,
             };
 
             string? v = null;

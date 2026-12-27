@@ -30,16 +30,18 @@ Three ways to open:
 |---|---|
 | `ExcelPackage.Edit("in.xlsx", "out.xlsx")` | A new file; the input is never touched. The output appears when `Save()` completes |
 | `ExcelPackage.Edit("book.xlsx")` | The same file. The copy is built next to it as a temporary file and swapped in only when `Save()` succeeds |
-| `ExcelPackage.Edit(inputStream, outputStream)` | A stream, for workbooks your application keeps somewhere other than disk (blob storage, a database) |
+| `ExcelPackage.Edit(inputStream, outputStream)` | A different stream, for workbooks your application keeps somewhere other than disk (blob storage, a database). Passing the same stream twice throws an `ArgumentException` |
 
 In every form, nothing is committed without `Save()`. If your code throws half-way, or you forget the call, a file target is left exactly as it was and the temporary file is removed; the same holds when saving itself throws. A stream target cannot be undone, so one that was not saved holds an incomplete file: discard it.
+
+When you write to a new path, the extension decides the file type, so an `.xlsm` without macros can be saved as `.xlsx`. One that has macros cannot, and throws an `ArgumentException`. Editing in place or from stream to stream keeps the type.
 
 ## What happens on save
 
 The whole workbook is re-written:
 
 - A sheet opened with `Worksheets.Edit` is written from its cells. Cells you did not touch are written exactly as they were (formula text, cached result, rich text, metadata attributes). Row heights, hidden rows and outline levels are kept.
-- Every other part is copied byte for byte: sheets you did not open, charts, pictures, tables, comments, defined names, print settings, document properties.
+- Every other part is copied byte for byte, unless you rename a table column (see below): sheets you did not open, charts, pictures, tables, comments, defined names, print settings, document properties.
 - Shared strings and styles are merged: the file's own entries keep their indexes, anything new is appended.
 - The calculation chain is dropped and the workbook is set to recalculate on open, so formulas that read the cells you changed show correct values the moment Excel opens the file. SheetStream has no calculation engine; `Value` on a formula cell returns the result cached in the file.
 
@@ -55,9 +57,23 @@ The whole workbook is re-written:
 | `sheet.Cells.Existing` | Every cell that exists, in row then column order |
 | `sheet.Cells.Dimension` | `(LastRow, LastColumn)` of the data, `(0, 0)` on an empty sheet |
 
-New styles come from `package.Workbook.Styles.Create(...)` as usual; they are appended after the file's own styles.
+New styles come from `package.Workbook.Styles.Create(...)` as usual; they are appended after the file's own styles. A style belongs to the workbook that created it; using it in another one throws an `ArgumentException`.
 
 Rows appended below the original last row extend a table whose last row was the data's last row (and its filter), the same stretching template mode does. Nothing else moves.
+
+## Tables: changing a header renames the column
+
+The header cell of a table is the name of its column. Change the cell and SheetStream renames the column and every formula that uses it, as Excel does:
+
+```csharp
+var stock = package.Workbook.Worksheets.Edit("Stock");
+stock.Cells["B3"].Value = "On hand";      // =SUM(Stock[Qty]) becomes =SUM(Stock[On hand]), on every sheet
+```
+
+- **Open the table's sheet first.** Opening a sheet writes the previous one, and a written sheet cannot be changed. If one of its formulas uses the old name, an `InvalidOperationException` names that sheet.
+- A header must be text. A number or a date you assign is stored as the text it shows; a formula is refused.
+- A header cannot be empty, longer than 255 characters, or the same as another header of the table. That throws an `InvalidOperationException` when the sheet is written, because Excel could not open the file.
+- Column names inside text, as in `INDIRECT("Stock[Qty]")`, and in VBA code are not changed.
 
 ## Limits
 

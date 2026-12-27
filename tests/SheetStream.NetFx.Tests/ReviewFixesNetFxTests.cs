@@ -111,5 +111,47 @@ namespace SheetStream.NetFx.Tests
 
             Assert.Equal(Unique(1), Unique(2));
         }
+
+        public sealed class Priced
+        {
+            public decimal Price { get; set; }
+        }
+
+        /// <summary>Fixes of 0.7.1 that go through number formatting or the XML writer, which differ on this runtime.</summary>
+        [Fact]
+        public void DecimalsAndLineBreaksInHeaders_ReadBackAsWritten()
+        {
+            var bytes = ExcelPackage.CreateBytes(wb =>
+            {
+                var s = wb.Worksheets.Add("S");
+                s.AddTable("T", "A1:B2");
+                s.Row().WriteCells("Price", "Two\nlines");
+                s.Row().WriteCells(19.99, "x");
+            });
+            using (var reader = ExcelReader.Open(new MemoryStream(bytes)))
+                Assert.Equal("19.99", reader.Read<Priced>("S").Single().Price.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            using (var zip = new System.IO.Compression.ZipArchive(new MemoryStream(bytes)))
+            using (var table = zip.GetEntry("xl/tables/table1.xml").Open())
+                Assert.Contains(System.Xml.Linq.XDocument.Load(table).Descendants(), e => (string)e.Attribute("name") == "Two\nlines");
+        }
+
+        [Fact]
+        public void AStyleOfAnotherWorkbook_AndOneStreamForBoth_AreRefused()
+        {
+            SheetStream.Styles.CellStyle foreign = null;
+            var bytes = ExcelPackage.CreateBytes(wb =>
+            {
+                foreign = wb.Styles.Create(o => o.Font.Bold = true);
+                wb.Worksheets.Add("S").Row().WriteCell("a", foreign);
+            });
+            ExcelPackage.CreateBytes(wb =>
+            {
+                var row = wb.Worksheets.Add("S").Row();
+                Assert.Throws<ArgumentException>(() => row.WriteCell("b", foreign));
+            });
+            var stream = new MemoryStream(bytes);
+            Assert.Throws<ArgumentException>(() => ExcelPackage.Edit(stream, stream));
+            Assert.True(stream.CanRead);
+        }
     }
 }

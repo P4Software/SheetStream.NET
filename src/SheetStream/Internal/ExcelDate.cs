@@ -22,6 +22,16 @@ namespace SheetStream.Internal
             return oa >= 2 && oa < 61 ? oa - 1 : oa;
         }
 
+        /// <summary>Days between the starts of the two date systems: 1 January 1904 is serial 1462 in one and 0 in the other.</summary>
+        private const int Days1904 = 1462;
+
+        /// <summary>
+        /// The serial for <paramref name="value"/> in a workbook that counts from 1904 when <paramref name="date1904"/>
+        /// is set (files from old versions of Excel for Mac, or with that option on), otherwise the ordinary one. The
+        /// 1904 system starts after the leap day that never was, so it needs no correction for it.
+        /// </summary>
+        public static double ToSerial(DateTime value, bool date1904) => date1904 ? value.ToOADate() - Days1904 : ToSerial(value);
+
         /// <summary>
         /// The date an Excel serial stands for. Serial 60, Excel's fictitious 29 February 1900, reads as
         /// 28 February because there is no real day to map it to.

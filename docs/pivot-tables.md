@@ -46,6 +46,8 @@ The source sheet may be the pivot's own sheet (a pivot next to its data) or any 
 | `AddFilterField(header)` | Filters (report filter / page field) | Each filter takes one row above the pivot body, followed by one blank row, as Excel lays it out. `row` is the first filter cell. |
 | `AddDataField(header, function, displayName, numberFormat)` | Values | `PivotFunction`: Sum (default), Count, Average, Max, Min, Product, CountNumbers, StdDev, StdDevP, Var, VarP. The default caption is `"Sum of Amount"` style. With more than one data field Excel shows them side by side under a "Values" header. |
 
+A column can be placed once among the rows, columns and filters, as in Excel's own field list; placing it a second time throws an `ArgumentException`. It can be a data field as well, for example to count the rows of each region.
+
 A data field's caption must differ from every source header. Excel itself refuses `displayName: "Amount"` when a column is called Amount ("PivotTable field name already exists"), so SheetStream rejects it up front.
 
 Options on `PivotTable`:

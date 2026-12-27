@@ -66,7 +66,7 @@ public void WriteOrders(Stream output, Order[] orders)
     using var package = new ExcelPackage(output, leaveOpen: true);
     var workbook = package.Workbook;
 
-    // Styles are made once and passed with the cell. Nothing is restyled afterwards.
+    // Styles are made once per workbook and passed with the cell. Nothing is restyled afterwards.
     var bold = workbook.Styles.Create(o => o.Font.Bold = true);
     var money = workbook.Styles.Create(o => o.NumberFormat = "#,##0.00");
     var date = workbook.Styles.Create(o => o.NumberFormat = "yyyy-mm-dd");
@@ -85,7 +85,7 @@ public void WriteOrders(Stream output, Order[] orders)
 
 What changed:
 
-1. **The format travels with the cell.** ClosedXML writes the values first and styles ranges afterwards, which it can do because every cell is still in memory. Here a cell is gone once written, so its style is given when it is written.
+1. **The format travels with the cell.** ClosedXML writes the values first and styles ranges afterwards, which it can do because every cell is still in memory. Here a cell is gone once written, so its style is given when it is written. A style belongs to the workbook that created it and cannot be used in another one.
 2. **Layout is declared before the rows.** Column widths and frozen panes are stored ahead of the data in the file. `AutoFitColumns()` is called first and measures the rows as they go past.
 3. **Rows go top to bottom.** `sheet.Row()` is the next row; `sheet.Row(n)` jumps forward. To fill cells in any order on a small sheet, use `sheet.Cells[row, column].Value`, which buffers that one sheet.
 4. **`Save()` is required.** As in ClosedXML, disposing without saving writes nothing. An analyzer rule (SS0004) reports a package that is never saved.
@@ -126,7 +126,7 @@ foreach (var row in reader.ReadRows("Orders"))
 | `wb.SaveAs("file.xlsx")` | `ExcelPackage.Create("file.xlsx")` … `package.Save()` |
 | `wb.Worksheets.Add("Name")` | `package.Workbook.Worksheets.Add("Name")` |
 | `ws.Cell(r, c).Value = v` | `sheet.Row(r).WriteCell(v)` in order, or `sheet.Cells[r, c].Value = v` |
-| `ws.Cell(r, c).FormulaA1 = "SUM(A1:A9)"` | `row.WriteFormula("SUM(A1:A9)")` |
+| `ws.Cell(r, c).FormulaA1 = "SUM(A1:A9)"` | `row.WriteFormula("SUM(A1:A9)")`; English form: a `;` between arguments, a decimal comma outside a function, an unpaired parenthesis or a missing value (`A1+`) throws |
 | `cell.Style.Font.Bold = true` | `var bold = Styles.Create(o => o.Font.Bold = true);` then `WriteCell(v, bold)` |
 | `cell.Style.Fill.BackgroundColor = XLColor.Cyan` | `Styles.Create(o => o.Fill.BackgroundColor = "#00FFFF")` |
 | `cell.Style.Font.FontColor = XLColor.DarkBlue` | `Styles.Create(o => o.Font.Color = "#00008B")` |
@@ -137,7 +137,7 @@ foreach (var row in reader.ReadRows("Orders"))
 | `ws.Columns().AdjustToContents()` at the end | `sheet.AutoFitColumns()` **before the first row** |
 | `ws.Column(2).Width = 20` | `sheet.Column(2).SetWidth(20)` before the first row |
 | `ws.SheetView.FreezeRows(1)` | `sheet.FreezePanes(rows: 1)` before the first row |
-| `ws.Range("A1:D1").Merge()` | `sheet.MergeCells("A1:D1")` |
+| `ws.Range("A1:D1").Merge()` | `sheet.MergeCells("A1:D1")`; overlapping merges throw |
 | `ws.RangeUsed().SetAutoFilter()` | `sheet.AutoFilter(1, 1, 4)` |
 | `ws.Cell("A5").DataValidation.List(range)` | `sheet.AddDataValidation("A5").List("Yes", "No")` |
 | `cell.Hyperlink = new XLHyperlink(url, tooltip)` | `row.WriteHyperlink(text, url)` |

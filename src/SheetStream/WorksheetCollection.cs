@@ -47,8 +47,9 @@ namespace SheetStream
                 throw new NotSupportedException("A workbook filled from a template keeps the template's sheets. Use Worksheets.Open(name) to fill one, or add the sheet to the template in Excel.");
             ValidateName(name);
             if (_workbook.Package.IsWritten) throw new InvalidOperationException("Cannot add a worksheet after the package has been saved.");
+            _workbook.Package.ThrowIfFailed("Cannot add a worksheet");
 
-            Current?.Seal();
+            SealCurrent();
 
             var index = _sheets.Count + 1;
             var writer = _workbook.Package.OpenPart("xl/worksheets/sheet" + index.ToString(CultureInfo.InvariantCulture) + ".xml");
@@ -117,6 +118,7 @@ namespace SheetStream
         private Worksheet OpenCore(TemplateSource template, int position, bool edit)
         {
             if (_workbook.Package.IsWritten) throw new InvalidOperationException("Cannot open a worksheet after the package has been saved.");
+            _workbook.Package.ThrowIfFailed("Cannot open a worksheet");
             var (sheetName, part) = template.Sheets[position];
             if (_names.Contains(sheetName))
                 throw new InvalidOperationException($"Sheet '{sheetName}' has already been opened. Each sheet of the workbook can be opened once.");
@@ -124,21 +126,33 @@ namespace SheetStream
             if (!template.HasPart(part))
                 throw new System.IO.InvalidDataException($"The workbook lists sheet '{sheetName}' but has no part '{part}' for it. The file is damaged.");
             if (edit) Worksheet.EnsureEditable(template, part, sheetName, _workbook.Package.Options.MaxEditableCells);
+            var tables = TemplateTable.Load(template, part);
             _names.Add(sheetName);
 
-            Current?.Seal();
+            SealCurrent();
             var writer = _workbook.Package.OpenPart(part);
             var sheet = new Worksheet(_workbook, position + 1, sheetName, writer);
-            sheet.AttachTemplate(template, part);
+            sheet.AttachTemplate(template, part, tables);
             _sheets.Add(sheet);
             if (edit)
             {
                 // The sheet's part is already open in the archive; after a load failure (damaged XML) the
                 // package must refuse to save, or it would write a half-loaded sheet.
                 try { sheet.LoadTemplateCells(); }
-                catch { _workbook.Package.MarkFailed(); throw; }
+                catch (Exception ex) { _workbook.Package.MarkFailed(ex); throw; }
             }
             return sheet;
+        }
+
+        /// <summary>
+        /// Finishes the current sheet before another one starts. A sheet that cannot be finished (a table whose header
+        /// texts are missing or repeated, say) has left part of itself in the output, so the package can no longer be
+        /// saved: a caller that catches the exception and goes on must not end up with a workbook Excel cannot open.
+        /// </summary>
+        private void SealCurrent()
+        {
+            try { Current?.Seal(); }
+            catch (Exception ex) { _workbook.Package.MarkFailed(ex); throw; }
         }
 
         /// <summary>Seals the current sheet. Called by the package before writing the trailing parts.</summary>

@@ -1109,6 +1109,13 @@ namespace SheetStream.Reading
                 return bool.Parse(t);
             }
             if (value is DateTime dtv && (type == typeof(double) || type == typeof(decimal))) value = ExcelDate.ToSerial(dtv);
+            // Not Convert.ToDecimal: from .NET 11 on it returns every digit of the binary value, so a cell holding 1.1 would
+            // read as 1.1000000000000000888178419700. A cell holds 15 significant digits; earlier runtimes rounded to them.
+            if (type == typeof(decimal) && value is double number && !double.IsNaN(number) && !double.IsInfinity(number))
+            {
+                var exact = decimal.Parse(number.ToString("G15", CultureInfo.InvariantCulture), NumberStyles.Float, CultureInfo.InvariantCulture);
+                return exact == 0m ? 0m : exact; // A value too small for a decimal parses as a zero with 28 decimal places.
+            }
             return System.Convert.ChangeType(value, type, CultureInfo.InvariantCulture);
         }
     }

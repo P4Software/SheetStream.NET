@@ -61,6 +61,13 @@ public class ReaderFuzzTests
         return ms.ToArray();
     }
 
+    /// <summary>
+    /// Runs one attempt on a thread of its own, so that the time limit measures the reader. On the thread pool the attempt
+    /// first waits for a free thread, and on a busy build machine that wait alone passed the limit and was reported as a hang.
+    /// </summary>
+    private static Task OnOwnThread(Action attempt)
+        => Task.Factory.StartNew(attempt, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+
     private static void ReadEverything(byte[] bytes)
     {
         using var reader = ExcelReader.Open(new MemoryStream(bytes));
@@ -141,7 +148,7 @@ public class ReaderFuzzTests
             {
                 // Awaiting (instead of Task.Wait) keeps the test thread free; a reader that hangs on damaged
                 // input still fails the test after the timeout instead of blocking the whole run.
-                var task = Task.Run(() => ReadEverything(mutated));
+                var task = OnOwnThread(() => ReadEverything(mutated));
                 Assert.True(await Task.WhenAny(task, Task.Delay(TimeSpan.FromSeconds(10))) == task, $"Reader hung on iteration {iteration} of {part}.");
                 await task;
             }
@@ -250,7 +257,7 @@ public class ReaderFuzzTests
             {
                 try
                 {
-                    var task = Task.Run(() => run(mutated));
+                    var task = OnOwnThread(() => run(mutated));
                     Assert.True(await Task.WhenAny(task, Task.Delay(TimeSpan.FromSeconds(10))) == task, $"'{name}' hung on iteration {iteration} of {part}.");
                     await task;
                     saved++;
@@ -370,7 +377,7 @@ public class ReaderFuzzTests
             {
                 try
                 {
-                    var task = Task.Run(() => run(mutated));
+                    var task = OnOwnThread(() => run(mutated));
                     Assert.True(await Task.WhenAny(task, Task.Delay(TimeSpan.FromSeconds(20))) == task, $"'{action}' hung on iteration {iteration} of {name} ({part}).");
                     await task;
                 }

@@ -153,6 +153,7 @@ namespace SheetStream
                     throw new ArgumentException($"'{refersTo}' has no sheet. Write it as \"'Sheet'!{formula}\" or pass the sheet as scope.", nameof(refersTo));
                 formula = RangeReference.Parse(formula).ToAbsolute(scope.Name);
             }
+            FormulaText.EnsureWellFormed(formula, nameof(refersTo));
             // Anything else (a constant such as 0.07, or a calculation) is kept as written.
             var dn = new DefinedName(name, formula, scope, hidden);
             _names.Add(dn);

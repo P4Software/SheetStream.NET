@@ -161,7 +161,7 @@ namespace SheetStream
         public PivotTable AddRowField(string sourceColumnHeader)
         {
             Sheet.EnsureWritable();
-            _rowFields.Add(Resolve(sourceColumnHeader, nameof(sourceColumnHeader)));
+            _rowFields.Add(ResolveForAxis(sourceColumnHeader, nameof(sourceColumnHeader)));
             return this;
         }
 
@@ -169,7 +169,7 @@ namespace SheetStream
         public PivotTable AddColumnField(string sourceColumnHeader)
         {
             Sheet.EnsureWritable();
-            _columnFields.Add(Resolve(sourceColumnHeader, nameof(sourceColumnHeader)));
+            _columnFields.Add(ResolveForAxis(sourceColumnHeader, nameof(sourceColumnHeader)));
             return this;
         }
 
@@ -180,7 +180,7 @@ namespace SheetStream
         public PivotTable AddFilterField(string sourceColumnHeader)
         {
             Sheet.EnsureWritable();
-            _pageFields.Add(Resolve(sourceColumnHeader, nameof(sourceColumnHeader)));
+            _pageFields.Add(ResolveForAxis(sourceColumnHeader, nameof(sourceColumnHeader)));
             return this;
         }
 
@@ -209,6 +209,19 @@ namespace SheetStream
                     throw new ArgumentException($"Pivot table '{Name}' already has a data field named '{name}'. Give the second one a displayName.", nameof(displayName));
             _dataFields.Add(new DataField(field, function, name, string.IsNullOrEmpty(numberFormat) ? null : numberFormat));
             return this;
+        }
+
+        /// <summary>
+        /// Resolves a header for the rows, columns or filters. Excel keeps a field in one of the three at most (its own
+        /// pane moves the field), and cannot open a workbook that places one twice.
+        /// </summary>
+        private int ResolveForAxis(string header, string parameterName)
+        {
+            var field = Resolve(header, parameterName);
+            var place = _rowFields.Contains(field) ? "row" : _columnFields.Contains(field) ? "column" : _pageFields.Contains(field) ? "filter" : null;
+            if (place != null)
+                throw new ArgumentException($"'{_headers[field]}' is already a {place} field of pivot table '{Name}'. Excel allows a source column once among the rows, columns and filters; it can also be a data field.", parameterName);
+            return field;
         }
 
         /// <summary>Maps a header text to its 0-based field index. Exact match first, then case-insensitive.</summary>

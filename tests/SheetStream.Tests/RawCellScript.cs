@@ -239,7 +239,7 @@ internal sealed class RawCellScript
         {
             if (string.IsNullOrWhiteSpace(s)) continue; // A blank formula is refused.
             var row = script.NewRow();
-            row.Add(new ScriptCell { Kind = ScriptKind.Formula, Text = s, Style = -1 });
+            row.Add(new ScriptCell { Kind = ScriptKind.Formula, Text = AsFormula(s), Style = -1 });
             row.Add(new ScriptCell { Kind = ScriptKind.FormulaText, Text = "A1&B1", Text2 = s, Style = style++ % StyleCount });
             row.Add(new ScriptCell { Kind = ScriptKind.RichText, Text = s, Text2 = s, Integer = style % 128, Style = -1 });
             row.Add(new ScriptCell { Kind = ScriptKind.RichText, Text = "head", Text2 = s, Integer = 0, Style = style++ % StyleCount });
@@ -249,7 +249,6 @@ internal sealed class RawCellScript
             row.Add(new ScriptCell { Kind = ScriptKind.Formula, Text = "SUM(A1:A9)", Style = -1 });
             row.Add(new ScriptCell { Kind = ScriptKind.Formula, Text = "=A1*2", Style = 4 });
             row.Add(new ScriptCell { Kind = ScriptKind.Formula, Text = "  =  A1+1  ", Style = -1 });
-            row.Add(new ScriptCell { Kind = ScriptKind.Formula, Text = "=", Style = -1 });             // An empty formula body.
             row.Add(new ScriptCell { Kind = ScriptKind.FormulaNumber, Text = "A1+1", Number = 3, Style = -1 });
             row.Add(new ScriptCell { Kind = ScriptKind.FormulaNumber, Text = "B1/3", Number = 1.0 / 3, Style = 7 });
             row.Add(new ScriptCell { Kind = ScriptKind.FormulaNumber, Text = "B1", Number = -0.0, Style = -1 });
@@ -414,8 +413,11 @@ internal sealed class RawCellScript
     private static string RandomFormula(Random r)
     {
         var text = RandomText(r);
-        return string.IsNullOrWhiteSpace(text) ? "A" + text + "1" : text;
+        return string.IsNullOrWhiteSpace(text) ? "A1" + text + "B1" : AsFormula(text);
     }
+
+    /// <summary>A formula has to be well formed, so a text that is more than one word goes in quotes.</summary>
+    private static string AsFormula(string text) => !text.All(char.IsLetterOrDigit) ? "\"" + text.Replace("\"", "\"\"") + "\"" : text;
 
     private static double Finite(double value) => double.IsNaN(value) || double.IsInfinity(value) ? 0.5 : value;
 

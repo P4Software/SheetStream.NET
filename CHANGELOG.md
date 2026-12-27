@@ -2,6 +2,55 @@
 
 All notable changes to SheetStream. Versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.7.4 (2026-12-26)
+
+### Fixed
+
+- **Formulas with a missing value or operator are refused.** `A1+`, `*A1`, `SUM(A1,*B1)`, `A1**B1`, `A1=>B1`, `A1 5` and a bare `=` throw `ArgumentException` with a message that says what is missing and where. Excel could not open the file, or, for some defined names, turned the name into `#REF!`. Signs (`A1*-1`, `--A1`), percentages, arguments left out (`IF(A1>0,,5)`), intersections (`A1:B1 B1:C1`) and fractions (`1 1/2`) are fine. The check covers `WriteFormula`, `Cells[...].Formula`, conditional formats, validation and defined names, not formulas already in a workbook you edit or fill.
+
+## 0.7.3 (2026-12-26)
+
+### Fixed
+
+- **Formulas with a decimal comma are refused where it can be told.** `A1*1,21` has to be written `A1*1.21`; Excel could not open the file. The call throws `ArgumentException`. Ranges joined by a comma, as in `LARGE((A1:B1,A2:B2),1)`, are fine. **Directly inside a function a decimal comma cannot be recognised:** `SUM(A1*1,21)` is a valid formula that adds 21, so it is written as it is and gives a wrong result.
+- **Formulas with unpaired parentheses, brackets, braces or quotes are refused**, and so are empty parentheses that belong to no function. Excel could not open the file, except for a defined name with an unclosed parenthesis, which it turned into `#REF!`. The message says what is missing.
+
+Both checks cover `WriteFormula`, `Cells[...].Formula`, conditional formats, validation and defined names. Formulas already in a workbook you edit or fill are not checked.
+
+## 0.7.2 (2026-12-26)
+
+The cases in which 0.7.1 still wrote a workbook Excel refuses to open while `Save()` reported success. Where the library now throws, the file could not be opened in Excel before; other programs may have read it.
+
+### Fixed
+
+- **Overlapping merges are refused.** `MergeCells` throws `ArgumentException` naming both ranges when a range shares a cell with an earlier merge. Merging the same range twice does nothing the second time. A merge that touches a table is refused too, whichever of the two comes first.
+- **Formulas with `;` between arguments are refused.** A file stores formulas in English form (`SUM(A1,B1)`), also when the user's Excel shows `SUMA(A1;B1)`. `WriteFormula`, `Cells[...].Formula`, conditional formats, validation and defined names throw `ArgumentException` and say so. A semicolon inside text, a sheet or column name or an array constant (`{1;2}`) is fine.
+- **Table headers that are not text are written as text.** A number, date or boolean in the header row of a table is stored as the text it shows (`2026`, `Mar 2026`, `TRUE`), with its style, as Excel does when a range becomes a table. Dates without a format of their own become `2026-03-09`. Month and day names are English.
+- **Table headers must match the column names.** When `columnNames` is passed to `AddTable` before the header row is written, `Save()` throws `InvalidOperationException` if a header cell is missing or holds another text. A header of more than 255 characters is refused, and so is a formula in a header cell unless its result is given as text.
+- **Editing the header cell of a table renames its column.** In `Edit`, and when a filled template's header row is rewritten, the table's column names now follow the cells. Formulas that use the column (`Sales[Qty]`) get the new name throughout the workbook: on every sheet, in defined names, calculated columns and totals, as in Excel. One order matters: a sheet that was already written cannot be changed, so open the table's sheet before sheets whose formulas use it. Otherwise `Save()`, or opening the next sheet, throws `InvalidOperationException` and says which sheet it is. An empty or repeated header is refused.
+
+### Changed
+
+- **A sheet with a very large relationships part can be filled as a template.** Only its tables are looked up, so the part no longer counts against `MaxLoadedPartBytes`.
+
+## 0.7.1 (2026-12-25)
+
+A reliability release. Most of these problems ended in a workbook Excel refuses to open while `Save()` reported success. Where the library cannot write what was asked, the call now throws and says what to do instead; code that never met the problem is not affected.
+
+### Fixed
+
+- **An `async` builder without a cancellation token is awaited.** `ExcelResults.Excel("x.xlsx", async wb => ...)` compiled as `async void`: the client got an empty workbook, and the rest of the builder then failed on another thread, which ends the process. `ExcelResults.Excel` and `Results.Extensions.Excel` have a new overload that takes a `Func<Workbook, Task>`, so the same code now works. `ExcelPackage.CreateBytes(async wb => ...)` had the same fault; it now gives a compiler warning that names `CreateBytesAsync`, and throws `InvalidOperationException` when the builder has not finished. Code built against an earlier version must be compiled again to benefit.
+- **Decimals read on .NET 11 have no binary noise.** From .NET 11 on, the runtime converts a double to a decimal with every binary digit, so a cell holding 1.1 was read into a `decimal` property as 1.1000000000000000888178419700. `Read<T>` now rounds to 15 significant digits itself, which gives the values .NET 8 and .NET 10 gave.
+- **Dates written into a workbook that counts from 1904 keep their day.** Rows streamed into such a template (`Row().WriteCell`, `LoadFrom*`), and a `DateTimeOffset` set through `Cells`, were four years and a day late. They now use the workbook's own date system.
+- **A sheet that cannot be finished makes `Save()` fail.** When adding the next sheet threw (a table whose header texts are missing or repeated, for example) and the caller went on, the workbook was saved with a damaged sheet. The package now refuses further sheets and `Save()`, and the exception carries the original failure as its `InnerException`, as it now also does after a failed save.
+- **A style of another workbook is refused** with an `ArgumentException`, wherever a style is accepted. A style is an index into its own workbook's style table, so one kept in a static field showed some other format in the next workbook, or made Excel refuse the file. **This can surface in code that seemed to work** because the indexes happened to agree: create the styles again for each workbook. The default style is accepted from anywhere.
+- **Line breaks and tabs in table headers, validation messages and tooltips are kept.** They were written raw in XML attributes, where every parser reads them as spaces. A table with a line break in a header (Alt+Enter in Excel) could not be opened, because the column name no longer matched its cell.
+- **A pivot table field can be placed once** among the rows, columns and filters; a second placement throws `ArgumentException`. Excel refuses such a workbook. The field can still be a data field too.
+- **A copy is declared as the type its extension says.** Filling an `.xltx` into an `.xlsx`, or editing an `.xlsm` into an `.xlsx`, kept the source's type, and Excel refuses a file whose type and extension differ. A path decides by its extension; `OpenTemplate` to a stream makes a template into a workbook; editing in place or from stream to stream keeps the type. A workbook with macros written to `.xlsx` or `.xltx` throws `ArgumentException`, because those types cannot hold them.
+- **One stream as both input and output is refused.** `Edit(stream, stream)` and `OpenTemplate(stream, stream)` wrote the new workbook after the old one. They now throw `ArgumentException` and leave the stream as it was.
+- **More styles than Excel can open are refused.** Creating more than 64,000 cell styles or 206 custom number formats throws `InvalidOperationException`. (Microsoft documents a limit of 200 to 250 number formats depending on the language version; 206 is the most the English Excel 16 opened in our test.)
+- **New styles are written correctly into workbooks made by ClosedXML, MiniExcel and the Open XML SDK.** Their style table uses a namespace prefix, and the styles `Edit` and `OpenTemplate` added to it were written outside that namespace, so Excel refused the file. A date written without a style was enough.
+
 ## 0.7.0 (2026-11-18)
 
 ### Changed

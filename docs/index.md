@@ -35,7 +35,33 @@ package.Save();
 
 `Save()` is what writes the file. Disposing a package without it writes nothing: `Dispose` also runs when your code throws half-way through, and a file that opens but holds half the rows is worse than no file. `ExcelPackage.Create(path)` builds the workbook in a temporary file beside the target and puts it in place only when `Save()` succeeds, so a failed export never destroys the report that was there before. If you forget the call, the analyzer that ships in the package says so at build time ([SS0004](analyzers.md#ss0004)).
 
+If a step fails and your code catches the exception and goes on, `Save()` does not write a damaged file. After a sheet that could not be finished (a table with two headers of the same name, for example) or a save that failed, it throws an `InvalidOperationException` that names the original error, also available as its `InnerException`. Start again with a new package.
+
+## Styles
+
+Create each style once per workbook with `workbook.Styles.Create(...)` and pass it to as many cells as you like; two styles with the same settings are stored once. Three rules:
+
+- **A style belongs to the workbook that created it.** It is an index into that workbook's style table, so using it in another workbook throws an `ArgumentException`. Do not keep styles in static fields: create them in the method that writes the workbook. `Styles.Default` is accepted everywhere.
+- **At most 64,000 different cell styles and 206 custom number formats** per workbook, counting those of a template. Excel cannot open a workbook with many more, so creating the next one throws an `InvalidOperationException`. For colours that follow the value, use a conditional format instead of one style per value.
+- **Conditional formats take a differential style**, from `workbook.Styles.CreateDifferential(...)`, which belongs to its workbook in the same way.
+
+## Tables and merged cells
+
+`sheet.AddTable("Sales", "A1:C101")` makes a table of a range whose first row is the header. Excel is strict about both features, so SheetStream refuses what Excel could not open:
+
+- **The header cells are the column names.** Add the table before writing the header row and the names are taken from it. Numbers, dates and booleans in the header become the text they show. Names must be different from each other and at most 255 characters. If you pass `columnNames` as well, the header row must hold the same texts.
+- **Merged ranges cannot overlap** each other or a table; `MergeCells` and `AddTable` throw an `ArgumentException`.
+
 ## Formulas and cached results
+
+Write formulas in English form whatever the language of Excel: `SUM(A1,B1*1.21)`, with English function names, `,` between arguments and `.` in decimal numbers. Excel shows them in each user's own form. A formula Excel could not open throws an `ArgumentException` when it has one of these mistakes:
+
+- `;` between arguments;
+- a decimal comma, as in `A1*1,21`;
+- a parenthesis, bracket, brace or quote without its partner;
+- an operator without a value beside it, as in `A1+` or `A1**B1`, or two values without an operator, as in `A1 5`.
+
+**Take care with decimal commas inside a function.** `SUM(A1*1,21)` is a valid formula: it adds `A1*1` and `21`. SheetStream cannot know that you meant 1.21, so the file opens and shows a wrong result. When you build formulas from numbers in C#, format them with `CultureInfo.InvariantCulture`. SheetStream does not know the functions either: a misspelled name shows `#NAME?`, and a function with too few or too many arguments, such as `ROUND(A1)`, still gives a file Excel cannot open.
 
 `row.WriteFormula("SUM(C2:C101)")` writes the formula and asks Excel to calculate on open. Viewers that do not calculate (file previews, Quick Look, many mobile and web viewers, `ExcelReader`) show such a cell blank unless the file also carries the result. Turn on `sheet.CacheFormulaResults()` before the first row and SheetStream computes the result itself when the formula is simple enough: numbers, references to cells already written on the same sheet, ranges, `+ - * /`, `%`, parentheses and `SUM`, `AVERAGE`, `COUNT`, `COUNTA`, `MIN`, `MAX`, `ROUND`, `ABS`. Anything else (other functions, other sheets, rows not yet written, a division by zero, a formula nested more than 64 levels deep) is written exactly as before, without a value; a wrong value is never written. The sheet keeps about 8 bytes per numeric cell to do this, which is why it is opt-in. When you already know the result, `WriteFormula(formula, cachedValue)` stores it directly.
 

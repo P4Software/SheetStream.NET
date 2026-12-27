@@ -31,6 +31,7 @@ using (var package = ExcelPackage.Create("FinancialReport.xlsx"))
     sheet.Column(3).SetWidth(18);
     sheet.FreezePanes(rows: 1);
 
+    // Create styles once per workbook and pass them to any cell; a style cannot be used in another workbook.
     var headerStyle = workbook.Styles.Create(o =>
     {
         o.Font.Bold = true;

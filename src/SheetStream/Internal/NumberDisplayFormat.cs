@@ -59,6 +59,9 @@ namespace SheetStream.Internal
             _scale = 1;
         }
 
+        /// <summary>True for a date, time or duration format.</summary>
+        public bool IsDate => _dateTemplate != null;
+
         /// <summary>The text a cell holding <paramref name="value"/> displays under this format, approximately.</summary>
         public string Render(double value)
         {
