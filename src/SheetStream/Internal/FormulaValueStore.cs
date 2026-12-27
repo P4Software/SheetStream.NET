@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 
 namespace SheetStream.Internal
 {
@@ -11,8 +12,11 @@ namespace SheetStream.Internal
         /// <summary>A number, date, time span or a formula whose numeric result is known.</summary>
         Number,
 
-        /// <summary>Text, a boolean, an error or a formula with a text/boolean result: present but not a number.</summary>
+        /// <summary>Text, a boolean or a formula with a text/boolean result: present but not a number.</summary>
         Text,
+
+        /// <summary>An error value, which SUM, AVERAGE, MIN and MAX pass on instead of skipping.</summary>
+        Error,
 
         /// <summary>Content whose value is not known (a formula without a cached result, a template cell).</summary>
         Unknown,
@@ -23,7 +27,7 @@ namespace SheetStream.Internal
     /// results. Each column is a set of fixed-size pages of <c>double</c> allocated on demand, so a numeric
     /// cell in a dense export costs 8 bytes, while a single cell at row 1,000,000 costs one page (8 KB)
     /// rather than an 8 MB array. That bound matters in edit mode, where the rows come from a file the
-    /// application did not write. The three non-numeric states are stored in the same slot as NaN values
+    /// application did not write. The non-numeric states are stored in the same slot as NaN values
     /// with distinct payloads, which is why no second array is needed: a real NaN is never recorded because
     /// the writer turns NaN and infinities into <c>#NUM!</c> error cells.
     /// </summary>
@@ -33,9 +37,11 @@ namespace SheetStream.Internal
         private const long EmptyBits = unchecked((long)0x7FF8000000000001UL);
         private const long TextBits = unchecked((long)0x7FF8000000000002UL);
         private const long UnknownBits = unchecked((long)0x7FF8000000000003UL);
+        private const long ErrorBits = unchecked((long)0x7FF8000000000004UL);
         private static readonly double EmptyValue = BitConverter.Int64BitsToDouble(EmptyBits);
         private static readonly double TextValue = BitConverter.Int64BitsToDouble(TextBits);
         private static readonly double UnknownValue = BitConverter.Int64BitsToDouble(UnknownBits);
+        private static readonly double ErrorValue = BitConverter.Int64BitsToDouble(ErrorBits);
 
         // 1,024 rows per page: 8 KB, small enough that a stray far-away cell is cheap and large enough that a
         // dense column of a million rows needs only ~1,000 page references.
@@ -68,8 +74,11 @@ namespace SheetStream.Internal
         /// <summary>Records a numeric value (numbers, dates and durations as serials, cached formula results).</summary>
         public void SetNumber(int row, int column, double value) => Slot(row, column) = value;
 
-        /// <summary>Records that the cell holds something that is not a number (text, boolean, error).</summary>
+        /// <summary>Records that the cell holds something that is not a number (text, boolean).</summary>
         public void SetText(int row, int column) => Slot(row, column) = TextValue;
+
+        /// <summary>Records an error value.</summary>
+        public void SetError(int row, int column) => Slot(row, column) = ErrorValue;
 
         /// <summary>Records that the cell has content whose value cannot be known here.</summary>
         public void SetUnknown(int row, int column) => Slot(row, column) = UnknownValue;
@@ -92,7 +101,70 @@ namespace SheetStream.Internal
                 return FormulaCellState.Number;
             }
             var bits = BitConverter.DoubleToInt64Bits(v);
-            return bits == TextBits ? FormulaCellState.Text : bits == UnknownBits ? FormulaCellState.Unknown : FormulaCellState.Empty;
+            return bits == TextBits ? FormulaCellState.Text : bits == UnknownBits ? FormulaCellState.Unknown : bits == ErrorBits ? FormulaCellState.Error : FormulaCellState.Empty;
+        }
+
+        /// <summary>The last column anything was recorded in, or one beyond it: everything to the right is empty.</summary>
+        public int LastColumn => _exhausted ? CellReference.MaxColumns : _columns.Length - 1;
+
+        /// <summary>
+        /// The totals of a range from its first row down, kept so that a longer range with the same start only adds its new
+        /// rows. A running total, <c>SUM(A$1:A500)</c> on row 500, would otherwise read the whole column again on every row.
+        /// </summary>
+        internal struct RangeTotals
+        {
+            public int ToRow;
+            public double Sum, Min, Max;
+            public int Numbers, Others, Errors;
+        }
+
+        private const int MaxTotals = 1024;
+        private readonly Dictionary<(int Row, int From, int To), RangeTotals> _totals = new Dictionary<(int, int, int), RangeTotals>();
+
+        /// <summary>
+        /// Cells that may still be read to work out results: about five seconds of it. A sheet can hold a million formulas that
+        /// each read a million cells. When it is used up the formulas are written without a result, and Excel calculates them.
+        /// </summary>
+        private long _reads = 1_000_000_000;
+
+        /// <summary>
+        /// Adds a range of cells that were all written already to <paramref name="sum"/>. Excel adds the cells of all arguments one by
+        /// one, so the second range has to continue from the sum of the first for the last digit to agree. False when one of them has an unknown value or the sheet has used
+        /// up its reads.
+        /// </summary>
+        public bool TryTotal(in RangeReference range, double sum, out RangeTotals totals)
+        {
+            var key = (range.FromRow, range.FromColumn, range.ToColumn);
+            if (_exhausted) { totals = default; return false; }
+            totals = default;
+            if (sum != 0 || !_totals.TryGetValue(key, out totals) || totals.ToRow > range.ToRow)
+                totals = new RangeTotals { Sum = sum, ToRow = range.FromRow - 1, Min = double.MaxValue, Max = double.MinValue };
+            var lastColumn = Math.Min(range.ToColumn, LastColumn);
+            for (var r = totals.ToRow + 1; r <= range.ToRow; r++)
+            {
+                if ((_reads -= Math.Max(1, lastColumn - range.FromColumn + 1)) < 0 || IsRowUnknown(r)) return false;
+                for (var c = range.FromColumn; c <= lastColumn; c++)
+                {
+                    switch (Get(r, c, out var v))
+                    {
+                        case FormulaCellState.Unknown: return false;
+                        case FormulaCellState.Empty: break;
+                        case FormulaCellState.Text: totals.Others++; break;
+                        case FormulaCellState.Error: totals.Errors++; break;
+                        default:
+                            totals.Numbers++;
+                            totals.Sum += v;
+                            if (v < totals.Min) totals.Min = v;
+                            if (v > totals.Max) totals.Max = v;
+                            break;
+                    }
+                }
+            }
+            if (sum != 0) return true;
+            totals.ToRow = range.ToRow;
+            if (_totals.Count >= MaxTotals && !_totals.ContainsKey(key)) _totals.Clear();
+            _totals[key] = totals;
+            return true;
         }
 
         /// <summary>Marks a whole row as opaque: a template row copied as XML, whose cells were never seen.</summary>

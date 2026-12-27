@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 
 namespace SheetStream.Reading
 {
@@ -31,6 +32,7 @@ namespace SheetStream.Reading
     /// </example>
     public sealed class ReaderOptions
     {
+        private CultureInfo _culture = CultureInfo.InvariantCulture;
         private int _maxCellTextLength = 1_048_576;
         private long _maxRowTextLength = 16L * 1_048_576;
         private long _maxLoadedPartBytes = 256L * 1024 * 1024;
@@ -93,6 +95,19 @@ namespace SheetStream.Reading
         {
             get => _maxStreamedPartBytes;
             set => _maxStreamedPartBytes = value > 0 ? value : throw new ArgumentOutOfRangeException(nameof(value), value, "The limit must be greater than zero.");
+        }
+
+        /// <summary>
+        /// The culture of numbers and dates that a sheet stores as text, for <c>Read&lt;T&gt;</c>,
+        /// <see cref="ExcelRow.GetDouble"/> and <see cref="ExcelRow.GetDateTime"/>. The default is the invariant culture, in
+        /// which <c>1.5</c> and <c>1,234.50</c> are numbers and <c>1,5</c> is refused. Set
+        /// <c>CultureInfo.GetCultureInfo("es-ES")</c> to read <c>1,5</c> and <c>31/12/2026</c>. Real number and date cells do
+        /// not depend on it.
+        /// </summary>
+        public CultureInfo Culture
+        {
+            get => _culture;
+            set => _culture = value ?? throw new ArgumentNullException(nameof(value));
         }
 
         /// <summary>A fresh instance with the default limits.</summary>

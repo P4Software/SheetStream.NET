@@ -33,7 +33,7 @@ chart.AddSeries(values: "C2:C13", categories: "A2:A13", name: "=C1");
 package.Save();
 ```
 
-`Save()` is what writes the file. Disposing a package without it writes nothing: `Dispose` also runs when your code throws half-way through, and a file that opens but holds half the rows is worse than no file. `ExcelPackage.Create(path)` builds the workbook in a temporary file beside the target and puts it in place only when `Save()` succeeds, so a failed export never destroys the report that was there before. If you forget the call, the analyzer that ships in the package says so at build time ([SS0004](analyzers.md#ss0004)).
+`Save()` is what writes the file. Disposing a package without it writes nothing: `Dispose` also runs when your code throws half-way through, and a file that opens but holds half the rows is worse than no file. `ExcelPackage.Create(path)` builds the workbook in a temporary file beside the target and puts it in place only when `Save()` succeeds, so a failed export never destroys the report that was there before. The extension decides the kind of file: `Create("report.xltx")` makes an Excel template. If you forget the call, the analyzer that ships in the package says so at build time ([SS0004](analyzers.md#ss0004)).
 
 If a step fails and your code catches the exception and goes on, `Save()` does not write a damaged file. After a sheet that could not be finished (a table with two headers of the same name, for example) or a save that failed, it throws an `InvalidOperationException` that names the original error, also available as its `InnerException`. Start again with a new package.
 
@@ -44,6 +44,28 @@ Create each style once per workbook with `workbook.Styles.Create(...)` and pass 
 - **A style belongs to the workbook that created it.** It is an index into that workbook's style table, so using it in another workbook throws an `ArgumentException`. Do not keep styles in static fields: create them in the method that writes the workbook. `Styles.Default` is accepted everywhere.
 - **At most 64,000 different cell styles and 206 custom number formats** per workbook, counting those of a template. Excel cannot open a workbook with many more, so creating the next one throws an `InvalidOperationException`. For colours that follow the value, use a conditional format instead of one style per value.
 - **Conditional formats take a differential style**, from `workbook.Styles.CreateDifferential(...)`, which belongs to its workbook in the same way.
+
+A cell without a style of its own takes the one of its row, and without that the one set with `sheet.Column(n).SetStyle(...)` before the first row.
+
+Number formats are Excel's, in English form: `#,##0.00`, `dd/mm/yyyy`, `0.00 "kg"` with text in quotes. .NET formats such as `N2` or `C2` throw an `ArgumentException`.
+
+## What cells hold
+
+| You write | Excel gets |
+|---|---|
+| `DateTime`, `DateOnly`, `TimeOnly`, `TimeSpan` | A date, a time or a duration with a format that shows it, unless your style has a number format of its own |
+| `DateTimeOffset` | Its date and time. A cell has no room for the offset: write that in a column of its own if it matters |
+| A date before 1900 | Text such as `1856-07-10`; Excel has no such dates |
+| `long`, `ulong`, `decimal` | A number. Excel keeps 15 digits, so the last ones of a longer id become zeros: write such ids as text, `WriteCell(id.ToString())` |
+| A list or an array | Refused, because a cell holds one value. `WriteCells` writes several |
+
+## Links
+
+`row.WriteHyperlink(text, url)` and `sheet.AddHyperlink(...)` take web, mail and file addresses, relative paths and Windows paths. Spaces and other characters that a link cannot hold are encoded. An address that cannot be stored, such as `http://`, throws an `ArgumentException` and leaves the row as it was, so you can write the text without a link. Excel opens links of up to 8,192 characters, and up to 2,084 for a place in the workbook.
+
+## Values from people you do not know
+
+A string is always written as text, whatever it starts with, so a user's `=1+1` is shown and not calculated. Two things need care: never build a formula from a user's text, and check the address of a link that a user gives (allow `http` and `https`, say), because a link to `file://server/share` can make Windows sign in to that server. [SECURITY.md](https://github.com/P4Software/SheetStream.NET/blob/main/SECURITY.md) has an example.
 
 ## Tables and merged cells
 
@@ -63,7 +85,7 @@ Write formulas in English form whatever the language of Excel: `SUM(A1,B1*1.21)`
 
 **Take care with decimal commas inside a function.** `SUM(A1*1,21)` is a valid formula: it adds `A1*1` and `21`. SheetStream cannot know that you meant 1.21, so the file opens and shows a wrong result. When you build formulas from numbers in C#, format them with `CultureInfo.InvariantCulture`. SheetStream does not know the functions either: a misspelled name shows `#NAME?`, and a function with too few or too many arguments, such as `ROUND(A1)`, still gives a file Excel cannot open.
 
-`row.WriteFormula("SUM(C2:C101)")` writes the formula and asks Excel to calculate on open. Viewers that do not calculate (file previews, Quick Look, many mobile and web viewers, `ExcelReader`) show such a cell blank unless the file also carries the result. Turn on `sheet.CacheFormulaResults()` before the first row and SheetStream computes the result itself when the formula is simple enough: numbers, references to cells already written on the same sheet, ranges, `+ - * /`, `%`, parentheses and `SUM`, `AVERAGE`, `COUNT`, `COUNTA`, `MIN`, `MAX`, `ROUND`, `ABS`. Anything else (other functions, other sheets, rows not yet written, a division by zero, a formula nested more than 64 levels deep) is written exactly as before, without a value; a wrong value is never written. The sheet keeps about 8 bytes per numeric cell to do this, which is why it is opt-in. When you already know the result, `WriteFormula(formula, cachedValue)` stores it directly.
+`row.WriteFormula("SUM(C2:C101)")` writes the formula and asks Excel to calculate on open. Viewers that do not calculate (file previews, Quick Look, many mobile and web viewers, `ExcelReader`) show such a cell blank unless the file also carries the result. Turn on `sheet.CacheFormulaResults()` before the first row and SheetStream computes the result itself when the formula is simple enough: numbers, references to cells already written on the same sheet, ranges, `+ - * /`, `%`, parentheses and `SUM`, `AVERAGE`, `COUNT`, `COUNTA`, `MIN`, `MAX`, `ROUND`, `ABS`. Anything else (other functions, other sheets, rows not yet written, a range with an error in it, a division by zero, a result so close to zero that Excel may round it, a formula nested more than 64 levels deep) is written exactly as before, without a value; a wrong value is never written. A running total such as `SUM(A$1:A500)` in every row costs no more than the row. The sheet keeps about 8 bytes per numeric cell to do this, which is why it is opt-in. When you already know the result, `WriteFormula(formula, cachedValue)` stores it directly.
 
 ## Large exports
 
@@ -80,6 +102,18 @@ A text cell can be stored in the .xlsx in two ways: once in a workbook-wide list
 | `Inline` | Every text is written in its cell and no table is built. The same as `UseSharedStrings = false`, which still works and wins over this setting. | Memory must be flat and the data is known not to repeat |
 
 The text of a column is judged from its first cells and, if it looked unique, from two more looks, so a column that starts as unique text and starts repeating further down is shared only if the repeats show up by its 8,700th cell, and only if they are not so scarce that they hide in the look (a column that draws from more than about 100,000 different values has too few repeats to see). Until then, and for any column the looks do not share, the file is larger than `Shared` would make it, never larger than a writer that always writes inline; set `StringStorage.Shared` for such data. Values that the compressor folds away stay inline whatever the number of cells: in our test, 1,920 customer names of 13 characters, built from 48 first names and 40 last names, made a 5% larger file and a slower write when they were shared than when they were written inline (at the default zip level), because the compressor finds the same few dozen words again and again. Sampling puts at most 512 texts per column into the table, and a column of unique text 1,152 (128 first, then the two looks), and the table never grows past `PackageOptions.MaxSharedStringChars`. The bookkeeping is one small record per column that holds text (at most 16,384 of them, about 650 KB for the widest sheet Excel allows), whatever the number of rows.
+
+## Files left behind
+
+`Create`, `OpenTemplate` and `Edit` build the workbook in a file named `~ss*.tmp` beside the target. It is removed when the package is disposed, so keep the `using`. A process that is killed half-way can leave one; it can be deleted.
+
+## Versions and compatibility
+
+Before 1.0, a new minor version (0.8, 0.9) may change behaviour, and a patch (0.8.1) only corrects it. For both:
+
+- Everything that can change what an existing program gets is listed under **Breaking changes** in the [changelog](https://github.com/P4Software/SheetStream.NET/blob/main/CHANGELOG.md). That includes the layout of the files when it matters to other programs that read them, and not only the API.
+- Public members are not removed without notice: they are marked `[Obsolete]`, with what to use instead, for at least one minor version. Every release is compared with the one before it by a tool.
+- The package works on .NET Framework 4.7.2 and later and on .NET 8 and later. Dropping one of these is a breaking change.
 
 ## Where to go next
 
@@ -98,4 +132,4 @@ The text of a column is judged from its first cells and, if it looked unique, fr
 
 ## Design in one paragraph
 
-SheetStream writes each worksheet directly into the zip archive as the rows arrive, so it never builds the workbook in memory. That buys flat memory and speed, and costs random access: rows are written in ascending order, one sheet at a time, and layout that Excel stores before the data (column widths, frozen panes) is declared first. Sheets that need random access can use `sheet.Cells[row, column]`, which buffers that one sheet. A workbook that exercises every feature is validated against the ECMA-376 schema in CI, and pivot tables are also checked by opening them in Excel itself (`tests/excel-check-pivot.ps1`).
+SheetStream writes each worksheet directly into the zip archive as the rows arrive, so it never builds the workbook in memory. That buys flat memory and speed, and costs random access: rows are written in ascending order, one sheet at a time, and layout that Excel stores before the data (column widths, frozen panes) is declared first. Sheets that need random access can use `sheet.Cells[row, column]`, which keeps that sheet in memory, and open for changes, until `Save()`. A workbook that exercises every feature is validated against the ECMA-376 schema in CI, and pivot tables are also checked by opening them in Excel itself (`tests/excel-check-pivot.ps1`).

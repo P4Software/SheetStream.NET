@@ -8,10 +8,15 @@ using Xunit;
 
 namespace SheetStream.NetFx.Tests
 {
+    /// <summary>Tests that look at the memory of the whole process, which other tests at the same time would disturb.</summary>
+    [CollectionDefinition("Memory", DisableParallelization = true)]
+    public class MemoryCollection { }
+
     /// <summary>
     /// End-to-end checks of the netstandard2.0 build on .NET Framework. They cover the paths where the two
     /// builds can differ: number formatting, the zip and XML stacks, temp files and file replacement.
     /// </summary>
+    [Collection("Memory")]
     public class NetFrameworkTests
     {
         [Fact]
@@ -68,7 +73,7 @@ namespace SheetStream.NetFx.Tests
         }
 
         [Fact]
-        public void DoublesAreWrittenAsXmlConvertFormatsThem()
+        public void DoublesAreWrittenAsXmlConvertFormatsThem_AndReadBackExactly()
         {
             // Short decimals take a fast path that must give the text the runtime's own formatter gives, and on
             // .NET Framework that formatter (XmlConvert.ToString) is the one that is not always the shortest form.
@@ -104,7 +109,10 @@ namespace SheetStream.NetFx.Tests
             {
                 var open = xml.IndexOf("<v>", at, StringComparison.Ordinal) + 3;
                 var close = xml.IndexOf("</v>", open, StringComparison.Ordinal);
-                Assert.Equal(System.Xml.XmlConvert.ToString(v), xml.Substring(open, close - open));
+                var text = xml.Substring(open, close - open);
+                // The runtime's own text, except for the few numbers it does not read back itself: those take all their digits.
+                if (text != System.Xml.XmlConvert.ToString(v)) Assert.Equal(v.ToString("G17", System.Globalization.CultureInfo.InvariantCulture), text);
+                Assert.Equal(v, double.Parse(text, System.Globalization.CultureInfo.InvariantCulture));
                 at = close;
             }
         }
@@ -297,6 +305,24 @@ namespace SheetStream.NetFx.Tests
 
                 Assert.True(thrown is InvalidDataException, what + ": expected InvalidDataException, got " + (thrown == null ? "no exception" : thrown.GetType().Name + ": " + thrown.Message));
                 Assert.True(peak < 32L * 1024 * 1024, what + ": the heap grew by " + (peak / 1048576) + " MB while the file was being refused.");
+            }
+        }
+
+        [Fact]
+        public void ALargeExport_HoldsNoRows()
+        {
+            using (var package = new ExcelPackage(Stream.Null, leaveOpen: true, new PackageOptions { StringStorage = StringStorage.Inline }))
+            {
+                var sheet = package.Workbook.Worksheets.Add("Big");
+                long start = 0;
+                for (var i = 1; i <= 100000; i++)
+                {
+                    sheet.Row().WriteCell(i).WriteCell(i * 0.37).WriteCell("row " + i).WriteCell(i % 2 == 0);
+                    if (i == 1000) start = GC.GetTotalMemory(true);
+                    // The 100,000 rows are about 12 MB as they are written.
+                    if (i % 25000 == 0) Assert.True(GC.GetTotalMemory(true) - start < 2 * 1024 * 1024, "Memory grew with the rows, by row " + i + ".");
+                }
+                package.Save();
             }
         }
 

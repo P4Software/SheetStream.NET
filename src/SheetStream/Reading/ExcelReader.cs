@@ -34,8 +34,11 @@ namespace SheetStream.Reading
     /// </summary>
     public sealed class ExcelRow
     {
-        internal ExcelRow(int index, object?[] values)
+        private readonly ReadContext _context;
+
+        internal ExcelRow(int index, IReadOnlyList<object?> values, ReadContext? context = null)
         {
+            _context = context ?? ReadContext.Default;
             Index = index;
             Values = values;
         }
@@ -57,18 +60,10 @@ namespace SheetStream.Reading
         public string? GetString(int column)
         {
             var v = this[column];
-            return v switch
-            {
-                null => null,
-                string s => s,
-                double d => XmlTextUtil.ShortestRoundTrip(d),
-                DateTime dt => dt.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture),
-                IFormattable f => f.ToString(null, CultureInfo.InvariantCulture),
-                _ => v.ToString(),
-            };
+            return v == null ? null : ReadContext.Text(v);
         }
 
-        /// <summary>Value as a number; text is parsed with the invariant culture. Null when empty.</summary>
+        /// <summary>Value as a number; text is parsed with <see cref="ReaderOptions.Culture"/>. Null when empty.</summary>
         public double? GetDouble(int column) => this[column] switch
         {
             null => null,
@@ -76,20 +71,18 @@ namespace SheetStream.Reading
             bool b => b ? 1 : 0,
             DateTime dt => ExcelDate.ToSerial(dt),
             TimeSpan ts => ts.TotalDays,
-            string s when double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out var p) => p,
-            var other => throw new FormatException($"Row {Index}, column {CellReference.ColumnLetters(column + 1)}: '{other}' is not a number."),
+            string s when _context.TryNumber(s, out var p) => p,
+            var other => throw new FormatException($"Row {Index}, column {CellReference.ColumnLetters(column + 1)}: '{ReadContext.Describe(other)}' is not a number."),
         };
 
-        /// <summary>Value as a date; serial numbers are converted. Null when empty.</summary>
+        /// <summary>Value as a date; serial numbers are converted with the date system of the workbook. Null when empty.</summary>
         public DateTime? GetDateTime(int column) => this[column] switch
         {
             null => null,
             DateTime dt => dt,
-            // FromOADate throws ArgumentException outside this range; a number that is not a date is a
-            // conversion failure like any other, and is reported the same way.
-            double d when d >= -657434 && d < 2958466 => ExcelDate.FromSerial(d),
-            string s when DateTime.TryParse(s, CultureInfo.InvariantCulture, DateTimeStyles.None, out var p) => p,
-            var other => throw new FormatException($"Row {Index}, column {CellReference.ColumnLetters(column + 1)}: '{other}' is not a date."),
+            double d when _context.TryDate(d, out var p) => p,
+            string s when _context.TryDate(s, out var p) => p,
+            var other => throw new FormatException($"Row {Index}, column {CellReference.ColumnLetters(column + 1)}: '{ReadContext.Describe(other)}' is not a date."),
         };
     }
 
@@ -97,6 +90,10 @@ namespace SheetStream.Reading
     /// Forward-only, low-memory reader for .xlsx files. Rows are parsed with <see cref="XmlReader"/> as they are
     /// enumerated, so a sheet of any size reads in constant memory apart from the shared string table.
     /// </summary>
+    /// <remarks>
+    /// The rows are read while they are enumerated, so enumerate them, or call <c>ToList()</c>, before the reader is disposed.
+    /// One reader serves one thread at a time; to read sheets in parallel open a reader for each thread.
+    /// </remarks>
     /// <example>
     /// <code>
     /// using var reader = ExcelReader.Open("import.xlsx");
@@ -115,6 +112,10 @@ namespace SheetStream.Reading
         private readonly List<CellKind> _styleKinds = new List<CellKind>();
         private readonly ReaderOptions _options;
         private bool _date1904;
+        private ReadContext? _context;
+
+        /// <summary>Conversion rules of this workbook and these options; used once the workbook part has been read.</summary>
+        private ReadContext Context => _context ??= new ReadContext(_options.Culture, _date1904);
 
         internal enum CellKind : byte { Number, Date, Duration }
 
@@ -143,11 +144,13 @@ namespace SheetStream.Reading
             }
             catch (InvalidDataException ex)
             {
+                var reason = ZipDirectory.WhyNotAWorkbook(stream);
                 if (!leaveOpen) stream.Dispose();
-                throw new InvalidDataException("The file is not an .xlsx workbook (it is not a valid zip package). Old .xls files are not supported; save them as .xlsx first.", ex);
+                throw new InvalidDataException(reason, ex);
             }
             try
             {
+                ZipDirectory.Check(_zip, stream.Length);
                 LoadWorkbook();
             }
             catch
@@ -216,10 +219,7 @@ namespace SheetStream.Reading
             {
                 if (memory.Length + read > memoryLimit)
                 {
-                    // GetRandomFileName + CreateNew instead of GetTempFileName: the latter caps at 65,535
-                    // files per folder and creates the file twice.
-                    var path = Path.Combine(Path.GetTempPath(), "sheetstream-" + Path.GetRandomFileName());
-                    var file = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 1 << 16, FileOptions.DeleteOnClose);
+                    var file = TempFile.Create();
                     try
                     {
                         memory.WriteTo(file);
@@ -242,15 +242,10 @@ namespace SheetStream.Reading
         }
 
         /// <summary>Sheet names in tab order (hidden sheets included).</summary>
-        public IReadOnlyList<string> SheetNames
-        {
-            get
-            {
-                var names = new List<string>(_sheets.Count);
-                foreach (var s in _sheets) names.Add(s.Name);
-                return names;
-            }
-        }
+        public IReadOnlyList<string> SheetNames => _sheetNames ??= _sheets.ConvertAll(s => s.Name).AsReadOnly();
+
+        private IReadOnlyList<string>? _sheetNames;
+        private readonly Dictionary<string, int> _sheetIndexes = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
 
         /// <summary>Visibility of a sheet, by name.</summary>
         public SheetVisibility GetVisibility(string sheetName) => _sheets[FindSheet(sheetName)].Visibility;
@@ -265,14 +260,15 @@ namespace SheetStream.Reading
         private ZipArchiveEntry SheetEntry(int sheetIndex)
         {
             if (sheetIndex < 0 || sheetIndex >= _sheets.Count) throw new ArgumentOutOfRangeException(nameof(sheetIndex), sheetIndex, $"The workbook has {_sheets.Count} sheet(s).");
-            return _zip.GetEntry(_sheets[sheetIndex].Part)
-                ?? throw new InvalidDataException($"Sheet '{_sheets[sheetIndex].Name}' points at missing part '{_sheets[sheetIndex].Part}'.");
+            return ZipDirectory.Find(_zip, _sheets[sheetIndex].Part)
+                ?? throw new InvalidDataException($"Sheet '{ReadContext.Describe(_sheets[sheetIndex].Name)}' points at missing part '{ReadContext.Describe(_sheets[sheetIndex].Part)}'.");
         }
 
         /// <summary>
         /// Reads a sheet into a <see cref="DataTable"/>. With <paramref name="firstRowIsHeader"/> the first row
         /// supplies column names (duplicates get a numeric suffix); otherwise columns are named A, B, C...
-        /// Column types are object so mixed columns survive.
+        /// Column types are object so mixed columns survive. Rows without a value, which a sheet keeps for their height or
+        /// their borders, are left out.
         /// </summary>
         /// <remarks>
         /// The table holds every row, so unlike <see cref="ReadRows(string)"/> its memory grows with the sheet.
@@ -281,14 +277,24 @@ namespace SheetStream.Reading
         /// columns, so a few thousand rows that each have one cell in the last column would otherwise cost
         /// gigabytes. For a sheet too large for that, read it with <see cref="ReadRows(string)"/>.
         /// </remarks>
-        public DataTable ReadDataTable(string sheetName, bool firstRowIsHeader = true)
+        public DataTable ReadDataTable(string sheetName, bool firstRowIsHeader = true) => ReadDataTable(FindSheet(sheetName), sheetName, firstRowIsHeader);
+
+        /// <summary>Reads a sheet by zero-based position into a <see cref="DataTable"/>; see <see cref="ReadDataTable(string, bool)"/>.</summary>
+        public DataTable ReadDataTable(int sheetIndex, bool firstRowIsHeader = true)
         {
-            var table = new DataTable(sheetName);
+            SheetEntry(sheetIndex);
+            return ReadDataTable(sheetIndex, _sheets[sheetIndex].Name, firstRowIsHeader);
+        }
+
+        private DataTable ReadDataTable(int sheetIndex, string tableName, bool firstRowIsHeader)
+        {
+            var table = new DataTable(tableName);
             var names = new ColumnNames(SharedStringIdentities());
-            var held = new MemoryBudget(_options.MaxLoadedPartBytes, $"A DataTable of sheet '{sheetName}'");
+            var held = new MemoryBudget(_options.MaxLoadedPartBytes, $"A DataTable of sheet '{tableName}'");
             var first = true;
-            foreach (var row in ReadRows(sheetName))
+            foreach (var row in ReadRows(sheetIndex))
             {
+                if (first && firstRowIsHeader ? IsBlank(row) : row.Values.Count == 0) continue;
                 if (first && firstRowIsHeader)
                 {
                     first = false;
@@ -409,20 +415,33 @@ namespace SheetStream.Reading
         }
 
         /// <summary>
-        /// Maps rows to objects. The first row is the header; each header is matched (case-insensitively) to a
+        /// Maps rows to objects. The first row that holds a value is the header; each header is matched (case-insensitively) to a
         /// writable property or field by <see cref="SheetColumnAttribute"/> name, [DisplayName] or member name.
         /// Values are converted to the member type; a value that cannot be converted throws a
-        /// <see cref="FormatException"/> naming the row and column. Unmatched columns are ignored.
+        /// <see cref="FormatException"/> naming the row and column. So does a number with decimals for an integer
+        /// member, and a number that is no value of an enum without <c>[Flags]</c>. Unmatched columns are ignored, and of
+        /// two columns with the same header the first is read; when no header matches at all, a
+        /// <see cref="FormatException"/> lists the headers found.
         /// </summary>
         public IEnumerable<T> Read<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties | DynamicallyAccessedMemberTypes.PublicFields)] T>(string sheetName) where T : new()
+            => Read<T>(FindSheet(sheetName));
+
+        /// <summary>Maps the rows of a sheet by zero-based position to objects; see <see cref="Read{T}(string)"/>.</summary>
+        public IEnumerable<T> Read<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties | DynamicallyAccessedMemberTypes.PublicFields)] T>(int sheetIndex) where T : new()
         {
             // A compile-time mapper (see ExcelReader.Mapping.cs) takes precedence over reflection.
-            if (SheetMappers.TryGet<T>(out var mapper)) { foreach (var mapped in Read(sheetName, mapper)) yield return mapped; yield break; }
+            if (SheetMappers.TryGet<T>(out var mapper)) return Read(sheetIndex, mapper);
+            return ReadReflected<T>(ReadRows(sheetIndex)); // A wrong sheet fails here, not when the first row is asked for.
+        }
+
+        private IEnumerable<T> ReadReflected<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicProperties | DynamicallyAccessedMemberTypes.PublicFields)] T>(IEnumerable<ExcelRow> rows) where T : new()
+        {
             Binding[]? bindings = null;
-            foreach (var row in ReadRows(sheetName))
+            foreach (var row in rows)
             {
                 if (bindings == null)
                 {
+                    if (IsBlank(row)) continue;
                     bindings = Bind(typeof(T), row);
                     continue;
                 }
@@ -434,7 +453,7 @@ namespace SheetStream.Reading
         /// Fills a new <typeparamref name="T"/> from one data row through reflection bindings. Returns false for a
         /// blank row (no bound column has a value), which callers skip. Shared by the sync and async readers.
         /// </summary>
-        private static bool MapRow<T>(ExcelRow row, Binding[] bindings, out T item) where T : new()
+        private bool MapRow<T>(ExcelRow row, Binding[] bindings, out T item) where T : new()
         {
             object boxed = new T()!;
             var any = false;
@@ -444,10 +463,10 @@ namespace SheetStream.Reading
                 if (raw == null) continue;
                 any = true;
                 object? converted;
-                try { converted = Convert(raw, b.Type); }
+                try { converted = Context.Convert(raw, b.Type); }
                 catch (Exception ex) when (ex is FormatException || ex is InvalidCastException || ex is OverflowException || ex is ArgumentException)
                 {
-                    throw new FormatException($"Row {row.Index}, column {CellReference.ColumnLetters(b.Column + 1)} ('{b.Header}'): cannot convert '{raw}' to {b.Type.Name}.", ex);
+                    throw new FormatException($"Row {row.Index}, column {CellReference.ColumnLetters(b.Column + 1)} ('{b.Header}'): cannot convert '{ReadContext.Describe(raw)}' to {TypeName(b.Type)}. {ex.Message}", ex);
                 }
                 b.Set(boxed, converted);
             }
@@ -458,15 +477,16 @@ namespace SheetStream.Reading
         /// <inheritdoc />
         public void Dispose()
         {
+            _disposed = true;
             _zip.Dispose();
             if (!_leaveOpen) _stream.Dispose();
         }
 
         private int FindSheet(string name)
         {
-            for (var i = 0; i < _sheets.Count; i++)
-                if (string.Equals(_sheets[i].Name, name, StringComparison.OrdinalIgnoreCase)) return i;
-            throw new ArgumentException($"There is no sheet named '{name}'. Sheets: {string.Join(", ", SheetNames)}.", nameof(name));
+            if (name == null) throw new ArgumentNullException(nameof(name));
+            if (_sheetIndexes.TryGetValue(name, out var index)) return index;
+            throw new ArgumentException($"There is no sheet named '{ReadContext.Describe(name)}'. Sheets: {ReadContext.DescribeSheets(SheetNames)}.", nameof(name));
         }
 
         // ------------------------------------------------------------------ package structure
@@ -489,7 +509,9 @@ namespace SheetStream.Reading
                 else if (rel.Type.EndsWith("/styles", StringComparison.Ordinal)) stylesPart = target;
             }
 
-            using (var xr = OpenXml(workbookPart) ?? throw new InvalidDataException("The package has no workbook part."))
+            if (workbookPart.EndsWith(".bin", StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException(ZipDirectory.BinaryWorkbook);
+            var parts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            using (var xr = OpenXml(workbookPart) ?? throw new InvalidDataException("The file is a zip package without a workbook in it, so it is not an .xlsx workbook."))
             {
                 while (Advance(xr))
                 {
@@ -497,29 +519,42 @@ namespace SheetStream.Reading
                     // Only the workbook's own workbookPr, a direct child in the main namespace. Excel also writes
                     // an x15:workbookPr inside an extension list further down, which has no date1904 attribute;
                     // matching on the local name alone let that one switch the 1904 date system back off.
-                    if (xr.LocalName == "workbookPr" && xr.Depth == 1 && xr.NamespaceURI == OpenXmlNamespaces.Main)
+                    if (xr.LocalName == "workbookPr" && xr.Depth == 1 && IsMain(xr.NamespaceURI))
                     {
                         var d = xr.GetAttribute("date1904");
                         _date1904 = d == "1" || string.Equals(d, "true", StringComparison.OrdinalIgnoreCase);
                     }
-                    else if (xr.LocalName == "sheet" && xr.NamespaceURI == OpenXmlNamespaces.Main)
+                    else if (xr.LocalName == "sheet" && IsMain(xr.NamespaceURI))
                     {
                         var name = xr.GetAttribute("name") ?? "";
-                        var rid = xr.GetAttribute("id", OpenXmlNamespaces.Relationships) ?? "";
+                        var rid = RelationshipId(xr) ?? "";
                         var state = xr.GetAttribute("state");
                         var vis = state == "hidden" ? SheetVisibility.Hidden : state == "veryHidden" ? SheetVisibility.VeryHidden : SheetVisibility.Visible;
-                        if (targets.TryGetValue(rid, out var part))
-                        {
-                            _budget.Charge(2L * (name.Length + part.Length) + 64);
-                            _sheets.Add((name, part, vis));
-                        }
+                        if (!targets.TryGetValue(rid, out var part))
+                            throw new InvalidDataException($"The workbook lists sheet '{ReadContext.Describe(name)}' but does not say where it is stored. The file is damaged.");
+                        // Excel allows neither. Many sheets on one part would multiply the work a small file can cause.
+                        if (!parts.Add(part))
+                            throw new InvalidDataException($"Two sheets of the workbook point at the same part '{ReadContext.Describe(part)}'. The file is damaged.");
+                        if (_sheetIndexes.ContainsKey(name))
+                            throw new InvalidDataException($"The workbook has more than one sheet named '{ReadContext.Describe(name)}'. The file is damaged.");
+                        _budget.Charge(2L * (name.Length + part.Length) + 192);
+                        _sheetIndexes.Add(name, _sheets.Count);
+                        _sheets.Add((name, part, vis));
                     }
                 }
             }
+            if (_sheets.Count == 0) throw new InvalidDataException("The file has no sheets, so it is not an .xlsx workbook. It may be another kind of Office document, or damaged.");
 
             if (sharedStringsPart != null) LoadSharedStrings(sharedStringsPart);
             if (stylesPart != null) LoadStyles(stylesPart);
         }
+
+        /// <summary>A workbook saved as "Strict Open XML Spreadsheet" has the same content under other namespaces.</summary>
+        private static bool IsMain(string ns) => ns == OpenXmlNamespaces.Main || ns == OpenXmlNamespaces.StrictMain;
+
+        /// <summary>The <c>r:id</c> attribute, in either form of the format.</summary>
+        private static string? RelationshipId(XmlReader xr)
+            => xr.GetAttribute("id", OpenXmlNamespaces.Relationships) ?? xr.GetAttribute("id", OpenXmlNamespaces.StrictRelationships);
 
         private void LoadSharedStrings(string part)
         {
@@ -551,9 +586,8 @@ namespace SheetStream.Reading
         {
             var custom = new Dictionary<int, string>();
             var kinds = new Dictionary<int, CellKind>();
-            using (var xr = OpenXml(part))
+            using (var xr = OpenXml(part) ?? throw new InvalidDataException($"The workbook refers to a styles part '{ReadContext.Describe(part)}' that is not in the file. Dates could not be told from numbers. The file is damaged."))
             {
-                if (xr == null) return;
                 var inCellXfs = false;
                 while (Advance(xr))
                 {
@@ -597,7 +631,7 @@ namespace SheetStream.Reading
         {
             if (id == 46) return CellKind.Duration;
             if ((id >= 14 && id <= 22) || id == 45 || id == 47) return CellKind.Date;
-            if (!custom.TryGetValue(id, out var code)) return CellKind.Number;
+            if (!custom.TryGetValue(id, out var code)) return LocaleKind(id);
 
             var sb = new StringBuilder();
             var elapsed = false;
@@ -624,6 +658,16 @@ namespace SheetStream.Reading
             foreach (var ch in s)
                 if (ch == 'd' || ch == 'm' || ch == 'y' || ch == 'h' || ch == 's') return CellKind.Date;
             return CellKind.Number;
+        }
+
+        /// <summary>
+        /// Format ids that Excel for Chinese, Japanese, Korean and Thai writes without a code (ISO/IEC 29500-1, 18.8.30).
+        /// They are dates and times, except 79, the Thai <c>[h]:mm:ss</c>; Thai 59 to 70 are numbers.
+        /// </summary>
+        private static CellKind LocaleKind(int id)
+        {
+            if (id == 79) return CellKind.Duration;
+            return (id >= 27 && id <= 36) || (id >= 50 && id <= 58) || (id >= 71 && id <= 81) ? CellKind.Date : CellKind.Number;
         }
 
         /// <summary>Reads a relationships part into a list, charging what the list holds to <paramref name="budget"/>.</summary>
@@ -655,7 +699,7 @@ namespace SheetStream.Reading
         /// </summary>
         private XmlReader? OpenXml(string part)
         {
-            var entry = _zip.GetEntry(part);
+            var entry = ZipDirectory.Find(_zip, part);
             if (entry == null) return null;
             return XmlReader.Create(Guard(entry, held: true), SheetSettings(async: false));
         }
@@ -727,6 +771,7 @@ namespace SheetStream.Reading
             private readonly long _maxCell;
             private readonly long _maxRow;
             private long _cell;
+            private long _underscores; // In the current cell; see Count.
             private long _row;
 
             public TextState(long maxCellChars, long maxRowChars)
@@ -749,18 +794,36 @@ namespace SheetStream.Reading
 
             public void BeginRow() => _row = 0;
 
-            public void BeginCell() => _cell = 0;
+            public void BeginCell()
+            {
+                _cell = 0;
+                _underscores = 0;
+            }
 
             /// <summary>Accounts for characters just read and rejects a cell or row that has grown past its limit.</summary>
             public void Count(int chars)
             {
                 _cell += chars;
                 _row += chars;
-                if (_cell > _maxCell)
-                    throw new InvalidDataException($"A cell holds more than {_maxCell:N0} characters of text. The file is damaged or was built to exhaust memory. If it is genuine, raise ReaderOptions.MaxCellTextLength.");
+                // Excel writes a carriage return and a few other characters as _xHHHH_: seven for one, with two underscores. So
+                // each underscore may stand for three characters that do not count; CheckCell has the exact number later.
+                for (var i = Array.IndexOf(Buffer, '_', 0, chars); i >= 0; i = Array.IndexOf(Buffer, '_', i + 1, chars - i - 1)) _underscores++;
+                if (_cell - 3 * _underscores > _maxCell) ThrowCellTooLong();
                 if (_row > _maxRow)
                     throw new InvalidDataException($"A row holds more than {_maxRow:N0} characters of text. The file is damaged or was built to exhaust memory. If it is genuine, raise ReaderOptions.MaxRowTextLength.");
             }
+
+            /// <summary>True when the text of the current cell, before escapes are decoded, is longer than a cell may be.</summary>
+            public bool PastCellLimit => _cell > _maxCell;
+
+            /// <summary>Checks the length of a whole cell once it is decoded.</summary>
+            public void CheckCell(int length)
+            {
+                if (length > _maxCell) ThrowCellTooLong();
+            }
+
+            private void ThrowCellTooLong()
+                => throw new InvalidDataException($"A cell holds more than {_maxCell:N0} characters of text. The file is damaged or was built to exhaust memory. If it is genuine, raise ReaderOptions.MaxCellTextLength.");
         }
 
         /// <summary>
@@ -806,43 +869,77 @@ namespace SheetStream.Reading
 
         private IEnumerable<ExcelRow> ReadRowsCore(ZipArchiveEntry entry)
         {
-            using (var xr = XmlReader.Create(Guard(entry, held: false), SheetSettings(async: false)))
+            Enter();
+            XmlReader xr;
+            try { xr = XmlReader.Create(Guard(entry, held: false), SheetSettings(async: false)); }
+            finally { Exit(); }
+            using (xr)
             {
-                var lastRow = 0;
-                var values = new List<object?>();
+                var values = new RowBuffer();
                 var text = new TextState(_options.MaxCellTextLength, _options.MaxRowTextLength);
-                while (Advance(xr))
+                var row = 0;
+                while (true)
                 {
-                    if (xr.NodeType != XmlNodeType.Element || xr.LocalName != "row") continue;
-                    var rowIndex = ParseInt(xr.GetAttribute("r")) ?? lastRow + 1;
-                    lastRow = rowIndex;
-                    values.Clear();
-                    text.BeginRow();
-                    if (!xr.IsEmptyElement)
-                    {
-                        // Cursor discipline: every branch leaves the reader on the next unread node, so the
-                        // loop never advances after a method that already did.
-                        var depth = xr.Depth;
-                        var nextColumn = 1;
-                        Advance(xr);
-                        while (!xr.EOF && !(xr.NodeType == XmlNodeType.EndElement && xr.Depth == depth))
-                        {
-                            if (xr.NodeType == XmlNodeType.Element && xr.LocalName == "c")
-                            {
-                                var reference = xr.GetAttribute("r");
-                                var column = reference != null ? ColumnOf(reference) : ImpliedColumn(nextColumn);
-                                nextColumn = column + 1;
-                                var value = ReadCell(xr, text); // Leaves the reader on </c> or on an empty <c/>.
-                                Advance(xr);
-                                if (value != null) PlaceCell(values, column, value);
-                                continue;
-                            }
-                            Advance(xr);
-                        }
-                    }
-                    yield return new ExcelRow(rowIndex, values.ToArray());
+                    Enter();
+                    try { row = ParseRow(xr, row, values, text); }
+                    finally { Exit(); }
+                    if (row == 0) yield break;
+                    yield return new ExcelRow(row, values.ToRow(), Context);
                 }
             }
+        }
+
+        // 1 while a row is being read. The zip archive and the stream below it have one position, so two threads that read
+        // at the same time would get each other's bytes: damage reported in a good file, or the rows of another sheet.
+        // Enumerations that take turns, on one thread or several, are fine: every read sets the position first.
+        private int _reading;
+        private volatile bool _disposed;
+
+        private void Enter()
+        {
+            if (_disposed) throw new ObjectDisposedException(nameof(ExcelReader), "The reader was disposed before all rows were read. Rows are read while they are enumerated, so finish the loop, or call ToList(), before the reader is disposed.");
+            if (System.Threading.Interlocked.CompareExchange(ref _reading, 1, 0) != 0)
+                throw new InvalidOperationException("Two threads are reading from the same ExcelReader at the same time. Open one reader per thread: a file can be opened many times.");
+        }
+
+        private void Exit() => System.Threading.Volatile.Write(ref _reading, 0);
+
+        /// <summary>Reads the next row into <paramref name="values"/> and returns its number, or 0 when there are no more.</summary>
+        private int ParseRow(XmlReader xr, int lastRow, RowBuffer values, TextState text)
+        {
+            while (Advance(xr))
+            {
+                // What follows the rows can hold elements of the same name: the anchors of form controls (xdr:row).
+                if (xr.NodeType == XmlNodeType.EndElement && xr.LocalName == "sheetData") return 0;
+                if (xr.NodeType != XmlNodeType.Element || xr.LocalName != "row") continue;
+                var rowIndex = RowNumber(xr.GetAttribute("r"), lastRow);
+                values.Clear();
+                text.BeginRow();
+                if (!xr.IsEmptyElement)
+                {
+                    // Cursor discipline: every branch leaves the reader on the next unread node, so the
+                    // loop never advances after a method that already did.
+                    var depth = xr.Depth;
+                    var nextColumn = 1;
+                    Advance(xr);
+                    while (!xr.EOF && !(xr.NodeType == XmlNodeType.EndElement && xr.Depth == depth))
+                    {
+                        if (xr.NodeType == XmlNodeType.Element && xr.LocalName == "c")
+                        {
+                            var reference = xr.GetAttribute("r");
+                            var column = reference != null ? ColumnOf(reference) : ImpliedColumn(nextColumn);
+                            nextColumn = column + 1;
+                            var value = ReadCell(xr, text); // Leaves the reader on </c> or on an empty <c/>.
+                            Advance(xr);
+                            if (value != null) values.Add(column - 1, value);
+                            continue;
+                        }
+                        Advance(xr);
+                    }
+                }
+                return rowIndex;
+            }
+            return 0;
         }
 
         /// <summary>
@@ -856,15 +953,13 @@ namespace SheetStream.Reading
             return nextColumn;
         }
 
-        /// <summary>
-        /// Stores a cell value at its 1-based column in the row buffer, padding skipped columns with null.
-        /// ColumnOf and ImpliedColumn cap the index at 16384, so the padding is bounded even for hostile files.
-        /// </summary>
-        private static void PlaceCell(List<object?> values, int column, object value)
+        /// <summary>The number of a row: what it says, or the one after the previous row. Always within Excel's range.</summary>
+        private static int RowNumber(string? reference, int lastRow)
         {
-            if (column - 1 < values.Count) { values[column - 1] = value; return; } // Out-of-order cell.
-            while (values.Count < column - 1) values.Add(null);
-            values.Add(value);
+            var row = ParseInt(reference) ?? lastRow + 1;
+            if (row < 1 || row > CellReference.MaxRows)
+                throw new InvalidDataException($"The sheet has a row numbered {row.ToString(CultureInfo.InvariantCulture)}, outside Excel's range. The file is damaged.");
+            return row;
         }
 
         /// <summary>Reads one <c>c</c> element (positioned on its start) and returns its typed value.</summary>
@@ -902,6 +997,7 @@ namespace SheetStream.Reading
                 Advance(xr);
             }
 
+            if (v != null && text.PastCellLimit) text.CheckCell(type == "str" ? Decode(v).Length : v.Length);
             return CellValue(type, styleIndex, v, inline);
         }
 
@@ -915,8 +1011,10 @@ namespace SheetStream.Reading
             switch (type)
             {
                 case "s":
+                    if (string.IsNullOrEmpty(v)) return null;
                     var idx = ParseInt(v);
-                    return idx.HasValue && idx.Value >= 0 && idx.Value < _sharedStrings.Count ? _sharedStrings[idx.Value] : null;
+                    if (idx.HasValue && idx.Value >= 0 && idx.Value < _sharedStrings.Count) return _sharedStrings[idx.Value];
+                    throw new InvalidDataException($"A cell refers to text number '{ReadContext.Describe(v!)}', and the workbook's table of texts holds {_sharedStrings.Count:N0}. The file is damaged.");
                 case "inlineStr":
                     return inline;
                 case "str":
@@ -926,7 +1024,7 @@ namespace SheetStream.Reading
                 case "e":
                     return v == null ? null : new ExcelErrorValue(v);
                 case "d":
-                    return v != null && DateTime.TryParse(v, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var iso) ? iso : (object?)v;
+                    return v == null ? null : ReadContext.IsoDate(v);
                 default:
                     if (v == null || !double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out var number)) return v;
                     // double.TryParse accepts "NaN" and "Infinity", which no spreadsheet stores as a number;
@@ -936,19 +1034,15 @@ namespace SheetStream.Reading
                     var kind = styleIndex >= 0 && styleIndex < _styleKinds.Count ? _styleKinds[styleIndex] : CellKind.Number;
                     if (kind == CellKind.Date)
                     {
-                        if (_date1904) number += 1462; // 1904 epoch: shift to the 1900 serial.
-                        if (number >= -657435 && number < 2958466) return ExcelDate.FromSerial(number);
+                        if (ExcelDate.TryFromSerial(number, _date1904, out var date)) return date;
                     }
-                    else if (kind == CellKind.Duration && Math.Abs(number) < MaxDurationDays)
+                    else if (kind == CellKind.Duration && ExcelDate.TryDuration(number, out var duration))
                     {
-                        return TimeSpan.FromDays(number);
+                        return duration;
                     }
                     return number; // Also a date or duration too large for its type: the raw number is the honest answer.
             }
         }
-
-        /// <summary>Largest magnitude, in days, that fits a <see cref="TimeSpan"/> (its range is about 10,675,199 days).</summary>
-        internal const double MaxDurationDays = 10_675_199;
 
         /// <summary>
         /// Concatenates the text of a string item (<c>si</c> or <c>is</c>): either one <c>t</c> or several runs.
@@ -982,7 +1076,9 @@ namespace SheetStream.Reading
                 }
                 Advance(xr);
             }
-            return Decode(sb != null ? sb.ToString() : single ?? ""); // The reader is now on the container's end element.
+            var decoded = Decode(sb != null ? sb.ToString() : single ?? "");
+            if (state.PastCellLimit) state.CheckCell(decoded.Length);
+            return decoded; // The reader is now on the container's end element.
         }
 
         /// <summary>Reverses Excel's <c>_xHHHH_</c> escaping of characters XML cannot carry.</summary>
@@ -1019,7 +1115,7 @@ namespace SheetStream.Reading
                 else if (ch >= 'a' && ch <= 'z') column = column * 26 + (ch - 'a' + 1);
                 else break;
                 if (column > CellReference.MaxColumns)
-                    throw new InvalidDataException($"Cell reference '{reference}' is beyond Excel's last column (XFD). The file is damaged or not a genuine workbook.");
+                    throw new InvalidDataException($"Cell reference '{ReadContext.Describe(reference, 40)}' is beyond Excel's last column (XFD). The file is damaged or not a genuine workbook.");
             }
             return column == 0 ? 1 : column;
         }
@@ -1063,60 +1159,35 @@ namespace SheetStream.Reading
             }
 
             var bindings = new List<Binding>();
+            var bound = new HashSet<MemberInfo>();
             for (var i = 0; i < header.Values.Count; i++)
             {
                 var text = header.GetString(i)?.Trim();
-                if (string.IsNullOrEmpty(text) || !byName.TryGetValue(text!, out var member)) continue;
+                if (string.IsNullOrEmpty(text) || !byName.TryGetValue(text!, out var member) || !bound.Add(member)) continue;
                 if (member is PropertyInfo prop)
                     bindings.Add(new Binding(i, text!, prop.PropertyType, (o, v) => prop.SetValue(o, v)));
                 else if (member is FieldInfo field)
                     bindings.Add(new Binding(i, text!, field.FieldType, (o, v) => field.SetValue(o, v)));
             }
+            if (bindings.Count == 0) throw NoHeaderMatches(type, header);
             return bindings.ToArray();
         }
 
-        /// <summary>Converts a cell value to a member type, handling nullables, enums, dates and Guids.</summary>
-        private static object? Convert(object value, Type target)
+        /// <summary>True when no cell of the row holds anything but blank text.</summary>
+        private static bool IsBlank(ExcelRow row)
         {
-            var type = Nullable.GetUnderlyingType(target) ?? target;
-            if (type.IsInstanceOfType(value)) return value;
-            if (type == typeof(string)) return value is double d ? XmlTextUtil.ShortestRoundTrip(d) : value is IFormattable f ? f.ToString(null, CultureInfo.InvariantCulture) : value.ToString();
-            if (value is string s && s.Trim().Length == 0) return null;
-            if (type == typeof(DateTime))
-                return value switch
-                {
-                    double num => ExcelDate.FromSerial(num),
-                    string str => DateTime.Parse(str, CultureInfo.InvariantCulture),
-                    _ => throw new InvalidCastException(),
-                };
-            if (type == typeof(DateTimeOffset)) return new DateTimeOffset((DateTime)Convert(value, typeof(DateTime))!);
-            if (type == typeof(TimeSpan))
-                return value switch
-                {
-                    double num => TimeSpan.FromDays(num),
-                    string str => TimeSpan.Parse(str, CultureInfo.InvariantCulture),
-                    DateTime dt => dt.TimeOfDay,
-                    _ => throw new InvalidCastException(),
-                };
-            if (type == typeof(Guid)) return Guid.Parse(value.ToString()!);
-            if (type.IsEnum)
-                return value is string es ? Enum.Parse(type, es.Trim(), ignoreCase: true) : Enum.ToObject(type, System.Convert.ToInt64(value, CultureInfo.InvariantCulture));
-            if (type == typeof(bool) && value is string bs)
-            {
-                var t = bs.Trim();
-                if (t == "1" || t.Equals("yes", StringComparison.OrdinalIgnoreCase) || t.Equals("y", StringComparison.OrdinalIgnoreCase)) return true;
-                if (t == "0" || t.Equals("no", StringComparison.OrdinalIgnoreCase) || t.Equals("n", StringComparison.OrdinalIgnoreCase)) return false;
-                return bool.Parse(t);
-            }
-            if (value is DateTime dtv && (type == typeof(double) || type == typeof(decimal))) value = ExcelDate.ToSerial(dtv);
-            // Not Convert.ToDecimal: from .NET 11 on it returns every digit of the binary value, so a cell holding 1.1 would
-            // read as 1.1000000000000000888178419700. A cell holds 15 significant digits; earlier runtimes rounded to them.
-            if (type == typeof(decimal) && value is double number && !double.IsNaN(number) && !double.IsInfinity(number))
-            {
-                var exact = decimal.Parse(number.ToString("G15", CultureInfo.InvariantCulture), NumberStyles.Float, CultureInfo.InvariantCulture);
-                return exact == 0m ? 0m : exact; // A value too small for a decimal parses as a zero with 28 decimal places.
-            }
-            return System.Convert.ChangeType(value, type, CultureInfo.InvariantCulture);
+            foreach (var value in row.Values)
+                if (value != null && !(value is string s && s.Trim().Length == 0)) return false;
+            return true;
+        }
+
+        private static string TypeName(Type type) => (Nullable.GetUnderlyingType(type) ?? type).Name;
+
+        /// <summary>An import that finds none of its columns would otherwise report success with no records.</summary>
+        private static FormatException NoHeaderMatches(Type type, ExcelRow header)
+        {
+            var found = header.Values.Where(v => v != null).Take(10).Select(v => "'" + ReadContext.Describe(v!) + "'");
+            return new FormatException($"Row {header.Index} was taken as the header, and none of its texts is a column of {type.Name}. Found: {string.Join(", ", found)}. The header has to be the first row that holds a value; name columns with [SheetColumn] when the headers differ from the member names.");
         }
     }
 }

@@ -45,23 +45,59 @@ namespace SheetStream
         /// <summary>Table name used in structured references, e.g. <c>Sales</c>.</summary>
         public string Name { get; }
 
-        /// <summary>Built-in table style, e.g. "TableStyleMedium2" (default), "TableStyleLight9", "TableStyleDark1".</summary>
-        public string StyleName { get; set; } = "TableStyleMedium2";
+        private string _styleName = "TableStyleMedium2";
+
+        /// <summary>Built-in table style, e.g. "TableStyleMedium2" (default), "TableStyleLight9", "TableStyleDark1"; null or empty for no style.</summary>
+        public string StyleName
+        {
+            get => _styleName;
+            set { Sheet.EnsureWritable(); _styleName = value; }
+        }
+
+        private bool _showRowStripes = true;
 
         /// <summary>Alternate row shading. Default true.</summary>
-        public bool ShowRowStripes { get; set; } = true;
+        public bool ShowRowStripes
+        {
+            get => _showRowStripes;
+            set { Sheet.EnsureWritable(); _showRowStripes = value; }
+        }
+
+        private bool _showColumnStripes;
 
         /// <summary>Alternate column shading.</summary>
-        public bool ShowColumnStripes { get; set; }
+        public bool ShowColumnStripes
+        {
+            get => _showColumnStripes;
+            set { Sheet.EnsureWritable(); _showColumnStripes = value; }
+        }
+
+        private bool _showFirstColumn;
 
         /// <summary>Emphasise the first column.</summary>
-        public bool ShowFirstColumn { get; set; }
+        public bool ShowFirstColumn
+        {
+            get => _showFirstColumn;
+            set { Sheet.EnsureWritable(); _showFirstColumn = value; }
+        }
+
+        private bool _showLastColumn;
 
         /// <summary>Emphasise the last column.</summary>
-        public bool ShowLastColumn { get; set; }
+        public bool ShowLastColumn
+        {
+            get => _showLastColumn;
+            set { Sheet.EnsureWritable(); _showLastColumn = value; }
+        }
+
+        private bool _showFilterButtons = true;
 
         /// <summary>Show the filter drop-downs in the header. Default true.</summary>
-        public bool ShowFilterButtons { get; set; } = true;
+        public bool ShowFilterButtons
+        {
+            get => _showFilterButtons;
+            set { Sheet.EnsureWritable(); _showFilterButtons = value; }
+        }
 
         /// <summary>The name of the column at a sheet column of the table, or null while it is not known.</summary>
         internal string? NameAt(int column) => _columnNames[column - Range.FromColumn];
@@ -151,7 +187,7 @@ namespace SheetStream
             w.WriteEndElement();
 
             w.WriteStartElement("tableStyleInfo");
-            w.WriteAttributeString("name", StyleName);
+            if (!string.IsNullOrEmpty(StyleName)) w.WriteAttributeString("name", StyleName);
             w.WriteAttributeString("showFirstColumn", ShowFirstColumn ? "1" : "0");
             w.WriteAttributeString("showLastColumn", ShowLastColumn ? "1" : "0");
             w.WriteAttributeString("showRowStripes", ShowRowStripes ? "1" : "0");
@@ -163,21 +199,23 @@ namespace SheetStream
         }
 
         /// <summary>
-        /// Validates a table name: starts with a letter, underscore or backslash; letters, digits, underscores
+        /// Validates the name of a table or a defined name (<paramref name="kind"/> says which in the message): starts with a letter, underscore or backslash; letters, digits, underscores
         /// and periods only; and does not look like a cell reference (Excel would confuse "AB12" or "R1C1").
         /// </summary>
-        internal static void ValidateName(string name)
+        internal static void ValidateName(string name, string kind)
         {
-            if (string.IsNullOrWhiteSpace(name)) throw new ArgumentException("Table name cannot be empty.", nameof(name));
-            if (name.Length > 255) throw new ArgumentException($"Table name '{name}' is longer than 255 characters.", nameof(name));
+            if (string.IsNullOrWhiteSpace(name)) throw new ArgumentException($"{kind} cannot be empty.", nameof(name));
+            if (name.Length > 255) throw new ArgumentException($"{kind} '{name}' is longer than 255 characters.", nameof(name));
             var first = name[0];
             if (!(char.IsLetter(first) || first == '_' || first == '\\'))
-                throw new ArgumentException($"Table name '{name}' must start with a letter, underscore or backslash.", nameof(name));
+                throw new ArgumentException($"{kind} '{name}' must start with a letter, underscore or backslash.", nameof(name));
             foreach (var c in name)
                 if (!(char.IsLetterOrDigit(c) || c == '_' || c == '.' || c == '\\'))
-                    throw new ArgumentException($"Table name '{name}' may only contain letters, digits, underscores and periods (no spaces).", nameof(name));
-            if (LooksLikeCellReference(name) || string.Equals(name, "R", StringComparison.OrdinalIgnoreCase) || string.Equals(name, "C", StringComparison.OrdinalIgnoreCase))
-                throw new ArgumentException($"Table name '{name}' looks like a cell reference, which Excel does not allow.", nameof(name));
+                    throw new ArgumentException($"{kind} '{name}' may only contain letters, digits, underscores and periods (no spaces).", nameof(name));
+            if (string.Equals(name, "TRUE", StringComparison.OrdinalIgnoreCase) || string.Equals(name, "FALSE", StringComparison.OrdinalIgnoreCase))
+                throw new ArgumentException($"{kind} '{name}' is a value in formulas, which Excel does not allow as a name.", nameof(name));
+            if (LooksLikeCellReference(name))
+                throw new ArgumentException($"{kind} '{name}' looks like a cell reference, which Excel does not allow.", nameof(name));
         }
 
         private static bool LooksLikeCellReference(string name)
@@ -190,20 +228,25 @@ namespace SheetStream
             catch (ArgumentException)
             {
             }
-            // R1C1 style: R<digits>C<digits>
-            var upper = name.ToUpperInvariant();
-            if (upper.Length >= 2 && upper[0] == 'R')
-            {
-                var i = 1;
-                while (i < upper.Length && char.IsDigit(upper[i])) i++;
-                if (i < upper.Length && upper[i] == 'C')
-                {
-                    i++;
-                    while (i < upper.Length && char.IsDigit(upper[i])) i++;
-                    return i == upper.Length;
-                }
-            }
-            return false;
+            // R1C1 style. Excel reads R1Data as row 1 followed by something it does not know, and refuses the workbook; a
+            // number that is no row or column (R0, C16385x), or a full stop after it (R1.a), makes it an ordinary name.
+            if (string.Equals(name, "R", StringComparison.OrdinalIgnoreCase) || string.Equals(name, "C", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(name, "RC", StringComparison.OrdinalIgnoreCase)) return true;
+            var first = char.ToUpperInvariant(name[0]);
+            if (first == 'C') return StartsWithIndex(name, 1, CellReference.MaxColumns);
+            if (first != 'R') return false;
+            return StartsWithIndex(name, 1, CellReference.MaxRows)
+                || (name.Length > 2 && char.ToUpperInvariant(name[1]) == 'C' && StartsWithIndex(name, 2, CellReference.MaxColumns));
+        }
+
+        /// <summary>True when a row or column number stands at <paramref name="start"/>, alone or with more of a word after it.</summary>
+        private static bool StartsWithIndex(string name, int start, int max)
+        {
+            var i = start;
+            long number = 0;
+            for (; i < name.Length && name[i] >= '0' && name[i] <= '9' && number <= max; i++) number = number * 10 + (name[i] - '0');
+            if (i == start || number < 1 || number > max) return false;
+            return i == name.Length || (name[i] != '.' && name[i] != '\\');
         }
     }
 }

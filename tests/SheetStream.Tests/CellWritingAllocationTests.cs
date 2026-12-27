@@ -140,7 +140,7 @@ public class CellWritingAllocationTests
         {
             styles = Enumerable.Range(0, 400).Select(i => wb.Styles.Create(o => o.Fill.BackgroundColor = $"#{i:X6}")).ToArray();
             var s = wb.Worksheets.Add("S");
-            s.Row(1).WriteCell(doubles[0]).WriteCell(float.MaxValue).WriteCell(0.1f); // The float overload widens to double.
+            s.Row(1).WriteCell(doubles[0]).WriteCell(float.MaxValue).WriteCell(0.1f); // The float overload writes the digits of the float.
             foreach (var d in doubles.Skip(1)) s.Row().WriteCell(d, styles[(int)(Math.Abs(d) % 400)]);
             foreach (var l in AwkwardLongs) s.Row().WriteCell(l);
             foreach (var l in AwkwardLongs) s.Row().WriteCell((int)Math.Clamp(l, int.MinValue, int.MaxValue));
@@ -157,7 +157,7 @@ public class CellWritingAllocationTests
 
         var expected = new List<string?>
         {
-            XmlConvert.ToString(doubles[0]), XmlConvert.ToString((double)float.MaxValue), XmlConvert.ToString((double)0.1f),
+            XmlConvert.ToString(doubles[0]), "3.4028235E+38", "0.1",
         };
         expected.AddRange(doubles.Skip(1).Select(XmlConvert.ToString));
         expected.AddRange(AwkwardLongs.Select(XmlConvert.ToString));

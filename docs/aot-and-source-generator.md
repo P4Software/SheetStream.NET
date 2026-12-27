@@ -30,6 +30,7 @@ Mark the row type `partial` and add `[SheetRow]`. Everything else stays as it wa
 path, for public properties and public fields alike.
 
 ```csharp
+using System.ComponentModel;   // [DisplayName]
 using SheetStream;
 
 [SheetRow]
@@ -84,9 +85,9 @@ build with `-p:EmitCompilerGeneratedFiles=true` and look under `obj/.../generate
   `Order`, public fields come before properties, because that is the order reflection's metadata tokens give
   and both paths must produce identical sheets.
 - Inherited public members are included, base type first.
-- `init`-only properties, get-only properties and `readonly` fields are written but never assigned when
-  reading (`CanSet` is false for them). The reflection path can assign `init` properties; the generator
-  cannot, because C# does not allow it outside an object initializer.
+- `init`-only properties are written and read, also in Native AOT, as with reflection. Get-only properties and
+  `readonly` fields are written but never assigned when reading (`CanSet` is false for them).
+- An `init`-only property whose column is missing from the sheet keeps the value its type gives it.
 - A type without a parameterless constructor (a positional record, for example) gets a write-only mapper:
   `CanRead` is false and `Read` throws `NotSupportedException`.
 - Nested types are supported when every containing type is also `partial`. Generic types are not.
@@ -100,8 +101,14 @@ build with `-p:EmitCompilerGeneratedFiles=true` and look under `obj/.../generate
 | SSG003 | Warning | The type has no public instance properties or fields to map; nothing was generated. |
 | SSG004 | Error | The type is generic or nested in a generic type. |
 | SSG005 | Info | The type is private or protected, so it cannot be registered at module load; use `SheetMapper` explicitly or call `RegisterSheetMapper()`. |
+| SSG006 | Error | The type has a member with a name the generated code adds, such as `SheetMapper`. Rename it and keep its header with `[SheetColumn("...")]`. |
+| SSG007 | Error | The type is `file`-local, which code in another file cannot extend. |
+| SSG008 | Error | The project uses a C# version before 8. Set `<LangVersion>8.0</LangVersion>` or later. |
 
 ## Manual registration on .NET Framework
+
+The generated code needs C# 8. Projects for .NET Framework use 7.3 unless told otherwise, so add
+`<LangVersion>8.0</LangVersion>` or later to the project file; that works for .NET Framework too.
 
 Module initializers need .NET 5 or later and C# 9. When the consuming project targets .NET Framework (or
 an older language version) the generator still produces `SheetMapper` and `RegisterSheetMapper()`, but

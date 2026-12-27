@@ -102,6 +102,24 @@ public class HostileWorkbookTests
 
     [Fact]
     public void EveryCombination_RunsInsideAHardMemoryLimit()
+        // 96 MB for the whole process: the runtime, the test files themselves (a few megabytes packed) and
+        // the work. Any one of the hostile files is 40 MB as a single string. The library passes with 40 MB; the
+        // rest is for building the hostile files, which happens in the same process and now and then needs more than 64 MB.
+        => Assert.Contains("combinations inside the limit", RunProbe(96));
+
+    /// <summary>
+    /// The promise of flat memory. What is left after an export says nothing about its peak, so the exports run in a process that
+    /// could not hold their rows.
+    /// </summary>
+    [Fact]
+    public void LargeExports_RunInsideAHardMemoryLimit() => Assert.Contains("written inside the limit", RunProbe(24, "write"));
+
+    /// <summary>The check of the check: the same rows kept in memory must not fit, or the test above would prove nothing.</summary>
+    [Fact]
+    public void ALargeSheetKeptInMemory_DoesNotFitInThatLimit()
+        => Assert.ThrowsAny<Xunit.Sdk.XunitException>(() => RunProbe(24, "write-buffered"));
+
+    private static string RunProbe(int megabytes, params string[] arguments)
     {
         // The probe is a small console program built next to the tests. Its heap is capped by the runtime
         // itself, so any path that needs more memory than the cap, however briefly, ends in an
@@ -119,9 +137,8 @@ public class HostileWorkbookTests
         };
         start.ArgumentList.Add("exec");
         start.ArgumentList.Add(probe);
-        // 96 MB for the whole process: the runtime, the test files themselves (a few megabytes packed) and
-        // the work. Any one of the hostile files is 40 MB as a single string.
-        start.Environment["DOTNET_GCHeapHardLimit"] = (96L * 1024 * 1024).ToString("X");
+        foreach (var argument in arguments) start.ArgumentList.Add(argument);
+        start.Environment["DOTNET_GCHeapHardLimit"] = (megabytes * 1024L * 1024).ToString("X");
         start.Environment["DOTNET_gcServer"] = "0";
         start.Environment["DOTNET_gcConcurrent"] = "0";
 
@@ -131,6 +148,6 @@ public class HostileWorkbookTests
         Assert.True(process.WaitForExit(30 * 60 * 1000), "The memory probe did not finish in 30 minutes.");
         var last = output.Split('\n', StringSplitOptions.RemoveEmptyEntries).LastOrDefault() ?? "(no output)";
         Assert.True(process.ExitCode == 0, $"The memory probe failed (exit code {process.ExitCode}). Last line: {last.Trim()}\n{errors.Result}");
-        Assert.Contains("combinations inside the limit", output);
+        return output;
     }
 }

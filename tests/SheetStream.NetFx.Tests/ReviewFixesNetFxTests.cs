@@ -14,6 +14,49 @@ namespace SheetStream.NetFx.Tests
     /// </summary>
     public class ReviewFixesNetFxTests
     {
+        private sealed class Response : Stream // As the response of ASP.NET: it neither seeks nor tells its position.
+        {
+            public readonly MemoryStream Sent = new MemoryStream();
+            public override bool CanRead => false;
+            public override bool CanSeek => false;
+            public override bool CanWrite => true;
+            public override long Length => throw new NotSupportedException();
+            public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+            public override void Flush() { }
+            public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+            public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+            public override void SetLength(long value) => throw new NotSupportedException();
+            public override void Write(byte[] buffer, int offset, int count) => Sent.Write(buffer, offset, count);
+        }
+
+        [Fact]
+        public void AnOutputWithoutAPosition_TakesAWorkbook()
+        {
+            var response = new Response();
+            using (var package = new ExcelPackage(response, leaveOpen: true))
+            {
+                package.Workbook.Worksheets.Add("S").Row().WriteCell("sent");
+                package.Save();
+            }
+            using (var reader = ExcelReader.Open(new MemoryStream(response.Sent.ToArray())))
+                Assert.Equal("sent", reader.ReadRows("S").Single()[0]);
+
+            // Filling and editing write to such an output as well.
+            foreach (var edit in new[] { false, true })
+            {
+                var next = new Response();
+                var source = new MemoryStream(response.Sent.ToArray());
+                using (var package = edit ? ExcelPackage.Edit(source, next, leaveOpen: true) : ExcelPackage.OpenTemplate(source, next, leaveOpen: true))
+                {
+                    if (edit) package.Workbook.Worksheets.Edit("S").Cells["A2"].Value = "more";
+                    else package.Workbook.Worksheets.Open("S").Row(2).WriteCell("more");
+                    package.Save();
+                }
+                using (var reader = ExcelReader.Open(new MemoryStream(next.Sent.ToArray())))
+                    Assert.Equal(new[] { "sent", "more" }, reader.ReadRows("S").Select(r => r.GetString(0)));
+            }
+        }
+
         [Fact]
         public void Skip_PastTheLastColumn_IsRefused_AndTheRowStaysValid()
         {

@@ -27,7 +27,8 @@ namespace SheetStream.Generators
     /// <summary>
     /// One mapped column, in sheet order. <c>TypeForCast</c> is the fully qualified type with nullable
     /// annotations (for casts and assignments); <c>TypeForTypeOf</c> drops the reference-type annotation,
-    /// which is not legal inside <c>typeof()</c>.
+    /// which is not legal inside <c>typeof()</c>. <c>InitDeclaringType</c> is the type that declares an init-only property
+    /// which generated code can set through an <c>UnsafeAccessor</c> (.NET 8 and later).
     /// </summary>
     internal sealed record ColumnModel(
         string MemberName,
@@ -41,7 +42,9 @@ namespace SheetStream.Generators
         bool IsNullableValueType,
         bool IsNonNullableReference,
         WriteKind Kind,
-        bool CanSet);
+        bool CanSet,
+        bool IsInitOnly,
+        string? InitDeclaringType);
 
     /// <summary>
     /// Everything the emitter needs about one <c>[SheetRow]</c> type; equatable so the pipeline caches it.
@@ -56,13 +59,15 @@ namespace SheetStream.Generators
         string TypeName,
         string FullyQualifiedName,
         string HintName,
+        bool IsValueType,
         bool CanCreate,
+        bool HasObsoleteErrors,
         bool IsAccessibleAtModuleLevel,
         EquatableArray<ColumnModel> Columns,
         EquatableArray<DiagnosticInfo> Diagnostics)
     {
         /// <summary>True when source should be emitted; errors mean the user must fix the declaration first.</summary>
-        public bool HasErrors => Diagnostics.Any(d => d.Id == "SSG001" || d.Id == "SSG002" || d.Id == "SSG004");
+        public bool HasErrors => Diagnostics.Any(d => d.Id != "SSG003" && d.Id != "SSG005");
     }
 
     /// <summary>Turns the attributed symbol into a <see cref="SheetRowModel"/>; the only place that touches Roslyn symbols.</summary>
@@ -72,6 +77,8 @@ namespace SheetStream.Generators
         private const string DisplayNameAttributeName = "System.ComponentModel.DisplayNameAttribute";
 
         private static readonly SymbolDisplayFormat TypeOfFormat = SymbolDisplayFormat.FullyQualifiedFormat;
+        private static readonly SymbolDisplayFormat NamespaceFormat = SymbolDisplayFormat.FullyQualifiedFormat
+            .WithGlobalNamespaceStyle(SymbolDisplayGlobalNamespaceStyle.Omitted);
         private static readonly SymbolDisplayFormat CastFormat = SymbolDisplayFormat.FullyQualifiedFormat
             .AddMiscellaneousOptions(SymbolDisplayMiscellaneousOptions.IncludeNullableReferenceTypeModifier);
 
@@ -94,13 +101,21 @@ namespace SheetStream.Generators
                 if (!parent.Modifiers.Any(SyntaxKind.PartialKeyword))
                     diagnostics.Add(DiagnosticInfo.Create(Diagnostics.ContainingTypeNotPartial, parent.Identifier.GetLocation(), parent.Identifier.ValueText, symbol.Name));
                 if (parent.TypeParameterList != null) genericParent = true;
-                containing.Insert(0, "partial " + Keyword(parent) + " " + parent.Identifier.ValueText);
+                containing.Insert(0, "partial " + Keyword(parent) + " " + Identifier(parent.Identifier.ValueText));
             }
 
             if (symbol.IsGenericType || genericParent)
                 diagnostics.Add(DiagnosticInfo.Create(Diagnostics.GenericTypeNotSupported, identifierLocation, symbol.Name));
 
-            var columns = CollectColumns(symbol, compilation);
+            if (symbol.IsFileLocal)
+                diagnostics.Add(DiagnosticInfo.Create(Diagnostics.FileLocalType, identifierLocation, symbol.Name));
+            if (syntax.SyntaxTree.Options is CSharpParseOptions options && options.LanguageVersion < LanguageVersion.CSharp8)
+                diagnostics.Add(DiagnosticInfo.Create(Diagnostics.LanguageVersionTooOld, identifierLocation, symbol.Name, options.LanguageVersion.ToDisplayString()));
+            foreach (var name in new[] { "SheetMapper", "RegisterSheetMapper", SheetRowEmitter.MapperClassName })
+                if (symbol.Name == name || symbol.GetMembers(name).Any())
+                    diagnostics.Add(DiagnosticInfo.Create(Diagnostics.NameTaken, identifierLocation, symbol.Name, name));
+
+            var columns = CollectColumns(symbol, compilation, out var obsoleteErrors);
             if (columns.Count == 0 && !diagnostics.Any())
                 diagnostics.Add(DiagnosticInfo.Create(Diagnostics.NoMappableMembers, identifierLocation, symbol.Name));
 
@@ -108,22 +123,28 @@ namespace SheetStream.Generators
             if (!accessible && !diagnostics.Any())
                 diagnostics.Add(DiagnosticInfo.Create(Diagnostics.CannotAutoRegister, identifierLocation, symbol.Name));
 
-            var ns = symbol.ContainingNamespace.IsGlobalNamespace ? null : symbol.ContainingNamespace.ToDisplayString();
+            var ns = symbol.ContainingNamespace.IsGlobalNamespace ? null : symbol.ContainingNamespace.ToDisplayString(NamespaceFormat);
             var fullName = symbol.ToDisplayString(TypeOfFormat);
-            var hint = fullName.Replace("global::", "").Replace('<', '_').Replace('>', '_');
+            var hint = fullName.Replace("global::", "").Replace("@", "").Replace('<', '_').Replace('>', '_');
 
             return new SheetRowModel(
                 ns,
                 new EquatableArray<string>(containing),
-                "partial " + Keyword(syntax) + " " + symbol.Name,
+                "partial " + Keyword(syntax) + " " + Identifier(symbol.Name),
                 symbol.Name,
                 fullName,
                 hint,
-                CanCreate(symbol, columns),
+                symbol.IsValueType,
+                CanCreate(symbol),
+                obsoleteErrors,
                 accessible,
                 new EquatableArray<ColumnModel>(columns),
                 new EquatableArray<DiagnosticInfo>(diagnostics));
         }
+
+        /// <summary>A name as source code: one that is also a keyword needs its <c>@</c> back.</summary>
+        internal static string Identifier(string name)
+            => SyntaxFacts.GetKeywordKind(name) != SyntaxKind.None || SyntaxFacts.GetContextualKeywordKind(name) != SyntaxKind.None ? "@" + name : name;
 
         /// <summary>"class", "struct", "record", "record struct" or "interface": whatever reopens the declaration.</summary>
         private static string Keyword(TypeDeclarationSyntax syntax)
@@ -158,19 +179,22 @@ namespace SheetStream.Generators
         /// since it lives inside the type), no abstract type and no <c>required</c> members, which an object
         /// initializer would have to set.
         /// </summary>
-        private static bool CanCreate(INamedTypeSymbol symbol, List<ColumnModel> columns)
+        private static bool CanCreate(INamedTypeSymbol symbol)
         {
             if (symbol.IsAbstract) return false;
-            if (symbol.IsValueType) return true;
-            if (!symbol.InstanceConstructors.Any(c => c.Parameters.Length == 0)) return false;
+            var constructor = symbol.InstanceConstructors.FirstOrDefault(c => c.Parameters.Length == 0);
+            if (constructor == null && !symbol.IsValueType) return false;
+            if (constructor != null && constructor.GetAttributes().Any(a => a.AttributeClass?.Name == "SetsRequiredMembersAttribute")) return true;
             for (var t = symbol; t != null; t = t.BaseType)
                 foreach (var m in t.GetMembers())
                     if ((m is IPropertySymbol p && p.IsRequired) || (m is IFieldSymbol f && f.IsRequired)) return false;
             return true;
         }
 
-        private static List<ColumnModel> CollectColumns(INamedTypeSymbol symbol, Compilation compilation)
+        private static List<ColumnModel> CollectColumns(INamedTypeSymbol symbol, Compilation compilation, out bool obsoleteErrors)
         {
+            obsoleteErrors = false;
+            var hasUnsafeAccessor = compilation.GetTypeByMetadataName("System.Runtime.CompilerServices.UnsafeAccessorAttribute") != null;
             // Base-most type first so inherited members keep the position reflection gives them (lower
             // metadata tokens), then the type's own members in declaration order.
             var chain = new List<INamedTypeSymbol>();
@@ -191,13 +215,22 @@ namespace SheetStream.Generators
 
                     ITypeSymbol memberType;
                     bool canSet;
+                    var isInitOnly = false;
+                    string? initDeclaringType = null;
                     int kindRank; // Fields sort before properties within the same Order: see the emitter notes on metadata tokens.
                     if (member is IPropertySymbol property)
                     {
                         if (property.IsIndexer || property.GetMethod == null) continue;
                         if (!compilation.IsSymbolAccessibleWithin(property.GetMethod, symbol)) continue;
                         memberType = property.Type;
-                        canSet = property.SetMethod != null && !property.SetMethod.IsInitOnly && compilation.IsSymbolAccessibleWithin(property.SetMethod, symbol);
+                        canSet = property.SetMethod != null && compilation.IsSymbolAccessibleWithin(property.SetMethod, symbol);
+                        if (canSet && property.SetMethod!.IsInitOnly)
+                        {
+                            // The accessor names the exact type that declares the setter, which it cannot do for a generic one on .NET 8.
+                            isInitOnly = true;
+                            canSet = hasUnsafeAccessor && !property.ContainingType.IsGenericType;
+                            if (canSet) initDeclaringType = property.ContainingType.ToDisplayString(TypeOfFormat);
+                        }
                         kindRank = 1;
                     }
                     else if (member is IFieldSymbol field)
@@ -240,8 +273,10 @@ namespace SheetStream.Generators
                         }
                     }
                     if (ignore) continue;
+                    obsoleteErrors |= member.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "System.ObsoleteAttribute"
+                        && a.ConstructorArguments.Length == 2 && a.ConstructorArguments[1].Value is true);
 
-                    var column = Describe(member.Name, explicitName, displayName, numberFormat, memberType, canSet);
+                    var column = Describe(member.Name, explicitName, displayName, numberFormat, memberType, canSet) with { IsInitOnly = isInitOnly, InitDeclaringType = initDeclaringType };
                     candidates.Add((column, order, kindRank, index++));
                 }
             }
@@ -274,7 +309,9 @@ namespace SheetStream.Generators
                 isNullableValue,
                 isNonNullableReference,
                 Classify(underlying),
-                canSet);
+                canSet,
+                false,
+                null);
         }
 
         /// <summary>Mirrors the dispatch in <c>RowWriter.WriteCell(object?)</c> so both paths write identical cells.</summary>

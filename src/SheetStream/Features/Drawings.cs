@@ -72,11 +72,12 @@ namespace SheetStream
     /// <summary>One data series of a chart.</summary>
     public sealed class ChartSeries
     {
-        internal ChartSeries(string values, string? categories, string? name, string? color)
+        internal ChartSeries(string values, string? categories, string? name, bool nameIsReference, string? color)
         {
             Values = values;
             Categories = categories;
             Name = name;
+            NameIsReference = nameIsReference;
             Color = color;
         }
 
@@ -88,6 +89,8 @@ namespace SheetStream
 
         /// <summary>Series name: literal text, or a cell reference when it was given starting with "=".</summary>
         public string? Name { get; }
+
+        internal bool NameIsReference { get; }
 
         /// <summary>Series colour as ARGB hex, or null for the theme colour.</summary>
         public string? Color { get; }
@@ -107,13 +110,16 @@ namespace SheetStream
     public sealed class ExcelChart
     {
         private readonly List<ChartSeries> _series = new List<ChartSeries>();
+        private readonly Worksheet _sheet;
         private readonly string _sheetName;
+        private string? _valueAxisNumberFormat;
 
-        internal ExcelChart(ChartType type, RangeReference anchor, string sheetName, int chartNumber)
+        internal ExcelChart(ChartType type, RangeReference anchor, Worksheet sheet, int chartNumber)
         {
             Type = type;
             Anchor = anchor;
-            _sheetName = sheetName;
+            _sheet = sheet;
+            _sheetName = sheet.Name;
             Number = chartNumber;
         }
 
@@ -123,40 +129,88 @@ namespace SheetStream
         /// <summary>The chart kind.</summary>
         public ChartType Type { get; }
 
+        private string? _title;
+
         /// <summary>Chart title, or null for none.</summary>
-        public string? Title { get; set; }
+        public string? Title
+        {
+            get => _title;
+            set { _sheet.EnsureWritable(); _title = value; }
+        }
+
+        private string? _xAxisTitle;
 
         /// <summary>Category (horizontal) axis title.</summary>
-        public string? XAxisTitle { get; set; }
+        public string? XAxisTitle
+        {
+            get => _xAxisTitle;
+            set { _sheet.EnsureWritable(); _xAxisTitle = value; }
+        }
+
+        private string? _yAxisTitle;
 
         /// <summary>Value (vertical) axis title.</summary>
-        public string? YAxisTitle { get; set; }
+        public string? YAxisTitle
+        {
+            get => _yAxisTitle;
+            set { _sheet.EnsureWritable(); _yAxisTitle = value; }
+        }
+
+        private LegendPosition _legend = LegendPosition.Right;
 
         /// <summary>Legend placement. Default right.</summary>
-        public LegendPosition Legend { get; set; } = LegendPosition.Right;
+        public LegendPosition Legend
+        {
+            get => _legend;
+            set { _sheet.EnsureWritable(); _legend = value; }
+        }
+
+        private ChartDataLabels _dataLabels;
 
         /// <summary>Data labels on points. Default none.</summary>
-        public ChartDataLabels DataLabels { get; set; }
+        public ChartDataLabels DataLabels
+        {
+            get => _dataLabels;
+            set { _sheet.EnsureWritable(); _dataLabels = value; }
+        }
 
         /// <summary>Number format of the value axis, e.g. "$#,##0". Null follows the source cells.</summary>
-        public string? ValueAxisNumberFormat { get; set; }
+        public string? ValueAxisNumberFormat
+        {
+            get => _valueAxisNumberFormat;
+            set
+            {
+                _sheet.EnsureWritable();
+                if (!string.IsNullOrEmpty(value)) NumberFormatText.EnsureUsable(value!, nameof(ValueAxisNumberFormat));
+                _valueAxisNumberFormat = value;
+            }
+        }
 
         /// <summary>The series added so far.</summary>
         public IReadOnlyList<ChartSeries> Series => _series;
 
         /// <summary>
         /// Adds a series. Ranges are A1 ranges on this sheet ("C2:C11") or sheet-qualified ("'Data'!C2:C11").
-        /// <paramref name="name"/> is literal text, or a cell reference when it starts with "=" (e.g. "=C1").
+        /// <paramref name="name"/> is literal text, or a cell reference when it is "=" and a reference (e.g. "=C1").
         /// </summary>
         public ChartSeries AddSeries(string values, string? categories = null, string? name = null, string? color = null)
         {
+            _sheet.EnsureWritable();
             var v = RangeReference.QualifyAbsolute(values, _sheetName);
             var c = categories == null ? null : RangeReference.QualifyAbsolute(categories, _sheetName);
             string? n = null;
+            var isReference = false;
             if (name != null)
-                n = name.StartsWith("=", StringComparison.Ordinal) ? "=" + RangeReference.QualifyAbsolute(name, _sheetName) : name;
+            {
+                n = name;
+                if (name.StartsWith("=", StringComparison.Ordinal))
+                {
+                    try { n = "=" + RangeReference.QualifyAbsolute(name, _sheetName); isReference = true; }
+                    catch (ArgumentException) { } // Not a reference: a text such as "=== Total ===".
+                }
+            }
             var col = color == null ? null : XmlTextUtil.NormalizeColor(color, nameof(color)).Substring(2);
-            var s = new ChartSeries(v, c, n, col);
+            var s = new ChartSeries(v, c, n, isReference, col);
             _series.Add(s);
             return s;
         }
@@ -292,7 +346,7 @@ namespace SheetStream
             if (s.Name != null)
             {
                 w.WriteStartElement("c", "tx", OpenXmlNamespaces.Chart);
-                if (s.Name.StartsWith("=", StringComparison.Ordinal))
+                if (s.NameIsReference)
                 {
                     w.WriteStartElement("c", "strRef", OpenXmlNamespaces.Chart);
                     w.WriteElementString("c", "f", OpenXmlNamespaces.Chart, s.Name.Substring(1));
@@ -550,6 +604,7 @@ namespace SheetStream
                 {
                     if (data[i] != 0xFF) { i++; continue; }
                     var marker = data[i + 1];
+                    if (marker == 0xFF) { i++; continue; } // A fill byte; any number may come before a marker.
                     if (marker == 0xD8 || marker == 0x01 || (marker >= 0xD0 && marker <= 0xD7)) { i += 2; continue; }
                     var length = (data[i + 2] << 8) | data[i + 3];
                     var isSof = marker >= 0xC0 && marker <= 0xCF && marker != 0xC4 && marker != 0xC8 && marker != 0xCC;
@@ -579,7 +634,8 @@ namespace SheetStream
         {
             var rels = new RelationshipSet();
             var drawingPart = "xl/drawings/drawing" + drawingNumber.ToString(CultureInfo.InvariantCulture) + ".xml";
-            var mediaTargets = new List<(string Part, byte[] Data)>();
+            var mediaTargets = new List<(string Part, byte[] Data)>(); // The images this workbook does not hold yet.
+            var sameArray = new Dictionary<byte[], string>(); // Arrays compare by identity: a logo passed many times is hashed once.
 
             using (var w = package.OpenPart(drawingPart))
             {
@@ -592,10 +648,19 @@ namespace SheetStream
                 var shapeId = 2;
                 foreach (var pic in pictures)
                 {
-                    var imageNumber = ++workbook.ImageCount;
-                    var media = "xl/media/image" + imageNumber.ToString(CultureInfo.InvariantCulture) + "." + pic.Extension;
-                    mediaTargets.Add((media, pic.Data));
-                    var rid = rels.Add(OpenXmlNamespaces.RelImage, "../media/image" + imageNumber.ToString(CultureInfo.InvariantCulture) + "." + pic.Extension);
+                    if (!sameArray.TryGetValue(pic.Data, out var media))
+                    {
+                        string hash;
+                        using (var sha = System.Security.Cryptography.SHA256.Create()) hash = Convert.ToBase64String(sha.ComputeHash(pic.Data));
+                        if (!workbook.MediaParts.TryGetValue(hash, out media))
+                        {
+                            media = "media/image" + (++workbook.ImageCount).ToString(CultureInfo.InvariantCulture) + "." + pic.Extension;
+                            workbook.MediaParts.Add(hash, media);
+                            mediaTargets.Add(("xl/" + media, pic.Data));
+                        }
+                        sameArray.Add(pic.Data, media);
+                    }
+                    var rid = rels.Add(OpenXmlNamespaces.RelImage, "../" + media);
                     WritePicture(w, pic, rid, shapeId++);
                 }
                 foreach (var chart in charts)
@@ -690,7 +755,7 @@ namespace SheetStream
             w.WriteStartElement("xdr", "twoCellAnchor", OpenXmlNamespaces.SpreadsheetDrawing);
             Marker(w, "from", chart.Anchor.FromRow - 1, chart.Anchor.FromColumn - 1);
             // "to" is exclusive in practice: the frame ends at the start of the cell after the anchor range.
-            Marker(w, "to", chart.Anchor.ToRow, chart.Anchor.ToColumn);
+            Marker(w, "to", Math.Min(chart.Anchor.ToRow, CellReference.MaxRows - 1), Math.Min(chart.Anchor.ToColumn, CellReference.MaxColumns - 1));
 
             w.WriteStartElement("xdr", "graphicFrame", OpenXmlNamespaces.SpreadsheetDrawing);
             w.WriteAttributeString("macro", "");

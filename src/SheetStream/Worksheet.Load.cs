@@ -18,7 +18,9 @@ namespace SheetStream
         /// Writes a collection as rows, one column per public property, starting on the next row. Header text
         /// comes from <see cref="SheetColumnAttribute"/>, <see cref="DisplayNameAttribute"/> or the property
         /// name; <c>IDictionary&lt;string, object&gt;</c> items (ExpandoObject, Dapper rows) use the first
-        /// item's keys. Values stream one row at a time, so any size of enumerable is fine.
+        /// item's keys. When <typeparamref name="T"/> is <c>object</c> or <c>dynamic</c> the first item decides, and the others
+        /// must be like it. A whole number of more than 15 digits, such as a <c>long</c> key, is shown by Excel with its
+        /// last digits as zeros; give it to the sheet as text. Values stream one row at a time, so any size of enumerable is fine.
         /// </summary>
         /// <example>
         /// <code>
@@ -36,17 +38,73 @@ namespace SheetStream
             if (SheetMappers.TryGet<T>(out var mapper)) return LoadFromCollection(items, mapper, options);
             options ??= new LoadOptions();
 
-            if (typeof(IDictionary<string, object?>).IsAssignableFrom(typeof(T)) || typeof(T) == typeof(object) && items is IEnumerable<IDictionary<string, object?>>)
-                return LoadDictionaries(items.Cast<IDictionary<string, object?>>(), options);
-
-            var members = MemberMap.For(typeof(T));
-            var styles = NumberFormatStyles(members.Length, i => members[i].NumberFormat);
-            var headers = members.Select(m => m.Header).ToArray();
             using (var e = items.GetEnumerator())
             {
-                return LoadCore(headers, styles, options, e.MoveNext, i => e.Current == null ? null : members[i].Getter(e.Current!));
+                var hasRow = e.MoveNext();
+                if (!hasRow && !HasFixedColumns(typeof(T))) return EmptyLoad(options);
+                var shape = ShapeOf<T>(hasRow ? e.Current : default);
+                var first = true;
+                return LoadCore(shape.Headers, shape.Styles, options,
+                    () => { if (first) { first = false; return hasRow; } return e.MoveNext(); },
+                    (row, styles) => { if (e.Current == null) WriteEmptyRow(row, styles); else shape.WriteRow(e.Current, row, styles); });
             }
         }
+
+        private LoadResult EmptyLoad(LoadOptions options)
+        {
+            var row = options.StartRow ?? CurrentRow + 1;
+            return new LoadResult(row, row - 1, options.StartColumn, options.StartColumn - 1, 0);
+        }
+
+        /// <summary>The columns of a collection and how to write one of its items, for the loads that have no mapper.</summary>
+        private readonly struct ItemShape<T>
+        {
+            public ItemShape(string[] headers, CellStyle?[] styles, Action<T, RowWriter, CellStyle?[]> writeRow)
+            {
+                Headers = headers;
+                Styles = styles;
+                WriteRow = writeRow;
+            }
+
+            public string[] Headers { get; }
+            public CellStyle?[] Styles { get; }
+            public Action<T, RowWriter, CellStyle?[]> WriteRow { get; }
+        }
+
+        /// <summary>False when the columns depend on the first item: dictionaries and <c>object</c>.</summary>
+        private static bool HasFixedColumns(Type type) => type != typeof(object) && !typeof(IDictionary<string, object?>).IsAssignableFrom(type);
+
+        /// <summary>Finds the columns, from the type when it says enough and otherwise from the first item.</summary>
+        [UnconditionalSuppressMessage("Trimming", "IL2072", Justification = "Items typed object cannot name their type to the trimmer; the documentation of LoadFromCollection points to a mapper for trimmed applications.")]
+        private ItemShape<T> ShapeOf<[DynamicallyAccessedMembers(MemberMap.RequiredMembers)] T>(T? first)
+        {
+            if (HasFixedColumns(typeof(T))) return MemberShape<T>(typeof(T), MemberMap.For(typeof(T)));
+            if (first == null) throw new ArgumentException("The first item is null, so the columns cannot be told. Leave empty items out, or use a collection of a class.", "items");
+            if (!(first is IDictionary<string, object?> dictionary)) return MemberShape<T>(first.GetType(), MemberMap.For(first.GetType()));
+
+            var keys = dictionary.Keys.ToArray();
+            return new ItemShape<T>(keys, new CellStyle?[keys.Length], (item, row, styles) =>
+            {
+                if (!(item is IDictionary<string, object?> values)) throw OtherItem(first.GetType(), item!);
+                for (var i = 0; i < styles.Length; i++) row.WriteCell(values.TryGetValue(keys[i], out var value) ? value : null, styles[i]);
+            });
+        }
+
+        private ItemShape<T> MemberShape<T>(Type type, MemberMap[] members)
+        {
+            // A number, a text or a list has no columns: at best its Length or its Year would be written.
+            if (members.Length == 0 || type.IsPrimitive || type.IsEnum || Nullable.GetUnderlyingType(type) != null || type == typeof(decimal) || type == typeof(DateTime)
+                || type == typeof(Uri) || (type.IsValueType && typeof(IFormattable).IsAssignableFrom(type)) || typeof(System.Collections.IEnumerable).IsAssignableFrom(type))
+                throw new ArgumentException($"A collection of {type.Name} has no columns to write. Use a class with a public property for each column, IDictionary<string, object>, or LoadFromArrays with one array for each row.", "items");
+            return new ItemShape<T>(members.Select(m => m.Header).ToArray(), NumberFormatStyles(members.Length, i => members[i].NumberFormat), (item, row, styles) =>
+            {
+                if (!type.IsInstanceOfType(item)) throw OtherItem(type, item!);
+                for (var i = 0; i < styles.Length; i++) row.WriteCell(members[i].Getter(item!), styles[i]);
+            });
+        }
+
+        private static ArgumentException OtherItem(Type expected, object item)
+            => new ArgumentException($"The first item is a {expected.Name} and gives the columns, but a later one is a {item.GetType().Name}. Load each kind of item on its own.", "items");
 
         /// <summary>
         /// Writes a collection as rows through an explicit <see cref="ISheetRowMapper{T}"/> (for example
@@ -126,8 +184,7 @@ namespace SheetStream
             options ??= new LoadOptions();
             using (var e = rows.GetEnumerator())
             {
-                if (!e.MoveNext())
-                    return new LoadResult(CurrentRow + 1, CurrentRow, options.StartColumn, options.StartColumn - 1, 0);
+                if (!e.MoveNext()) return EmptyLoad(options);
 
                 // The first array sizes the sheet. Without headers it is data, so it must be written too.
                 var first = e.Current ?? new object?[0];
@@ -156,17 +213,30 @@ namespace SheetStream
             return LoadCore(headers, new CellStyle?[headers.Length], options, reader.Read, i => reader.IsDBNull(i) ? null : reader.GetValue(i));
         }
 
-        private LoadResult LoadDictionaries(IEnumerable<IDictionary<string, object?>> items, LoadOptions options)
+        /// <summary>
+        /// What can be told before the first row is. Found out after the last one, a table name with a space in it would cost
+        /// the caller the whole export.
+        /// </summary>
+        private void CheckLoad(string[] headers, LoadOptions options)
         {
-            using (var e = items.GetEnumerator())
+            if (options.StartColumn < 1 || options.StartColumn + Math.Max(headers.Length, 1) - 1 > Internal.CellReference.MaxColumns)
+                throw new ArgumentOutOfRangeException(nameof(options), "StartColumn plus the column count must fit within 16384 columns.");
+            if (options.StartRow is int start && (start <= CurrentRow || start > Internal.CellReference.MaxRows))
+                throw new ArgumentOutOfRangeException(nameof(options), start, $"StartRow must be below the last row written ({CurrentRow}) and at most {Internal.CellReference.MaxRows}.");
+            if (options.TableName == null)
             {
-                if (!e.MoveNext())
-                    return new LoadResult(CurrentRow + 1, CurrentRow, options.StartColumn, options.StartColumn - 1, 0);
-                var headers = e.Current.Keys.ToArray();
-                var first = true;
-                return LoadCore(headers, new CellStyle?[headers.Length], options,
-                    () => { if (first) { first = false; return true; } return e.MoveNext(); },
-                    i => e.Current.TryGetValue(headers[i], out var v) ? v : null);
+                if (options.AutoFilter && options.PrintHeaders && headers.Length > 0) EnsureCanAdd("A filter");
+                return;
+            }
+            EnsureCanAdd("A table");
+            if (!options.PrintHeaders)
+                throw new ArgumentException("A table needs a header row; set PrintHeaders = true or leave TableName empty.", nameof(options));
+            Workbook.EnsureTableNameFree(options.TableName);
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var header in headers)
+            {
+                if (string.IsNullOrEmpty(header)) throw new ArgumentException($"Table '{options.TableName}' needs a header for every column, and one is empty.", nameof(options));
+                if (!seen.Add(header)) throw new ArgumentException($"Table '{options.TableName}' would have two columns named '{header}'. Excel requires unique header names, ignoring case.", nameof(options));
             }
         }
 
@@ -184,20 +254,17 @@ namespace SheetStream
         /// </summary>
         private LoadResult LoadCore(string[] headers, CellStyle?[] memberStyles, LoadOptions options, Func<bool> moveNext, Action<RowWriter, CellStyle?[]> writeRow)
         {
-            if (options.StartColumn < 1 || options.StartColumn + Math.Max(headers.Length, 1) - 1 > Internal.CellReference.MaxColumns)
-                throw new ArgumentOutOfRangeException(nameof(options), "StartColumn plus the column count must fit within 16384 columns.");
-            if (options.TableName != null && !options.PrintHeaders)
-                throw new ArgumentException("A table needs a header row; set PrintHeaders = true or leave TableName empty.", nameof(options));
-
+            CheckLoad(headers, options);
             var styles = new CellStyle?[headers.Length];
             for (var i = 0; i < headers.Length; i++)
                 styles[i] = options.ColumnStyles.TryGetValue(headers[i], out var s) ? s : memberStyles[i];
 
-            var firstRow = CurrentRow + 1;
+            var firstRow = options.StartRow ?? CurrentRow + 1;
             var lastColumn = options.StartColumn + headers.Length - 1;
+            NoteDataStart(options.PrintHeaders ? firstRow + 1 : firstRow);
             if (options.PrintHeaders)
             {
-                var header = Row();
+                var header = Row(firstRow);
                 header.Skip(options.StartColumn - 1);
                 foreach (var h in headers) header.WriteCell(h, options.HeaderStyle);
             }
@@ -205,7 +272,7 @@ namespace SheetStream
             var rows = 0;
             while (moveNext())
             {
-                var row = Row();
+                var row = Row(Math.Max(CurrentRow + 1, firstRow));
                 row.Skip(options.StartColumn - 1);
                 writeRow(row, styles);
                 rows++;
@@ -266,8 +333,11 @@ namespace SheetStream
             {
                 var candidates = new List<(MemberMap Map, int Order, int Token)>();
                 const BindingFlags flags = BindingFlags.Public | BindingFlags.Instance;
-                foreach (var m in type.GetProperties(flags).Cast<MemberInfo>().Concat(type.GetFields(flags)))
+                var all = type.GetProperties(flags).Cast<MemberInfo>().Concat(type.GetFields(flags)).ToArray();
+                foreach (var m in all)
                 {
+                    // A member that a derived class replaces with "new" is not one of the object's columns.
+                    if (all.Any(o => o.Name == m.Name && o != m && o.DeclaringType != m.DeclaringType && m.DeclaringType!.IsAssignableFrom(o.DeclaringType))) continue;
                     if (m is PropertyInfo p && (!p.CanRead || p.GetIndexParameters().Length > 0)) continue;
                     var attr = m.GetCustomAttribute<SheetColumnAttribute>();
                     if (attr?.Ignore == true) continue;
@@ -281,7 +351,17 @@ namespace SheetStream
 
                     candidates.Add((new MemberMap(m, memberType, header, attr?.NumberFormat, getter), attr?.Order ?? int.MaxValue, m.MetadataToken));
                 }
-                return candidates.OrderBy(c => c.Order).ThenBy(c => c.Token).Select(c => c.Map).ToArray();
+                // The rule of the generated mappers: properties before fields, and those of a base class first. A token only
+                // orders the members of one type, so it comes last.
+                return candidates.OrderBy(c => c.Order).ThenBy(c => c.Map.Member is FieldInfo).ThenBy(c => Depth(c.Map.Member.DeclaringType)).ThenBy(c => c.Token).Select(c => c.Map).ToArray();
+
+                static int Depth(Type? t)
+                {
+                    var depth = 0;
+                    for (; t != null; t = t.BaseType) depth++;
+                    return depth;
+                }
+
             }
         }
     }

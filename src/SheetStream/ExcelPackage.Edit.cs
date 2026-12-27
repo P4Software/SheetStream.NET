@@ -33,7 +33,7 @@ namespace SheetStream
         {
             if (string.IsNullOrWhiteSpace(inputPath)) throw new ArgumentException("Input path cannot be empty.", nameof(inputPath));
             if (string.IsNullOrWhiteSpace(outputPath)) throw new ArgumentException("Output path cannot be empty.", nameof(outputPath));
-            if (string.Equals(Path.GetFullPath(inputPath), Path.GetFullPath(outputPath), StringComparison.OrdinalIgnoreCase))
+            if (FilePaths.AreSame(inputPath, outputPath))
                 return Edit(inputPath, options);
             return OpenTemplate(inputPath, outputPath, options);
         }
@@ -44,7 +44,8 @@ namespace SheetStream
         /// call <see cref="Save"/>: leaving the <c>using</c> block without it (because your code threw, say)
         /// discards the changes, so a half-finished edit never overwrites the file. If saving throws, the
         /// original is likewise left untouched and the temporary file is removed. The whole workbook is
-        /// re-written, see <see cref="Edit(string, string, PackageOptions?)"/>.
+        /// re-written, see <see cref="Edit(string, string, PackageOptions?)"/>. When the file was changed by someone else in the
+        /// meantime, <see cref="Save"/> throws an <see cref="IOException"/>, see <see cref="PackageOptions.OverwriteChangedFile"/>.
         /// </summary>
         /// <example>
         /// <code>
@@ -60,11 +61,14 @@ namespace SheetStream
             if (!File.Exists(target)) throw new FileNotFoundException($"The workbook '{path}' does not exist. Editing in place needs an existing file; use ExcelPackage.Create to make a new one.", target);
 
             // The whole input is read into memory first, so the file handle is released before anything is written.
+            var stamp = Stamp(target);
             TemplateSource source;
             using (var input = new FileStream(target, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
                 source = TemplateSource.Load(input, (options ?? PackageOptions.Default).SourceLimits);
 
-            return ToFile(target, options, source);
+            var package = ToFile(target, options, source);
+            package._editedFile = stamp;
+            return package;
         }
 
         /// <summary>
@@ -79,6 +83,24 @@ namespace SheetStream
             return OpenStreams(input, output, nameof(output), leaveOpen, options);
         }
 
+        /// <summary>Opens a workbook file for editing and writes the edited copy to <paramref name="output"/>. The file is not changed.</summary>
+        public static ExcelPackage Edit(string inputPath, Stream output, bool leaveOpen = false, PackageOptions? options = null)
+        {
+            if (string.IsNullOrWhiteSpace(inputPath)) throw new ArgumentException("Input path cannot be empty.", nameof(inputPath));
+            if (output == null) throw new ArgumentNullException(nameof(output));
+            using (var input = new FileStream(inputPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                return Edit(input, output, leaveOpen, options);
+        }
+
+        // Size and time of a file edited in place, from before it was read; null for every other package.
+        private (long Length, DateTime Written)? _editedFile;
+
+        private static (long, DateTime) Stamp(string path)
+        {
+            var file = new FileInfo(path);
+            return (file.Length, file.LastWriteTimeUtc);
+        }
+
         /// <summary>
         /// Called after a successful save of a package that writes to a path: closes the temporary file and
         /// puts it in place of the target. Replacing an existing file is atomic on the same volume, so readers
@@ -89,6 +111,8 @@ namespace SheetStream
             if (_pendingTemp == null) return;
             var temp = _pendingTemp;
             var target = _pendingTarget!;
+            if (_editedFile is (long, DateTime) stamp && !Options.OverwriteChangedFile && File.Exists(target) && Stamp(target) != stamp)
+                throw new IOException($"'{target}' was changed by someone else after it was opened for editing, and saving would undo that change. The file is as they left it. Open it again and repeat the edit, or set PackageOptions.OverwriteChangedFile to replace it anyway.");
             _output.Dispose(); // The temporary file must be closed before it can be moved.
             try
             {

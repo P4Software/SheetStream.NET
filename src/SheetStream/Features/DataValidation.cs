@@ -41,7 +41,7 @@ namespace SheetStream
     /// <summary>
     /// A data validation rule over one range: a drop-down list, number or date bounds, text length, or a
     /// custom formula. Create through <see cref="Worksheet.AddDataValidation(string)"/>, then pick exactly one
-    /// rule method and optionally add a prompt and error message.
+    /// rule method and optionally add a prompt and error message. With only a prompt the cells accept any value and show the prompt.
     /// </summary>
     /// <example>
     /// <code>
@@ -56,41 +56,86 @@ namespace SheetStream
         private string? _formula1;
         private string? _formula2;
 
+        private readonly Worksheet _sheet;
         private readonly Action<DataValidation> _register;
 
+        /// <param name="sheet">The sheet it belongs to; once that is written, a change can no longer take effect and throws.</param>
         /// <param name="range">Cells the rule applies to.</param>
         /// <param name="register">
-        /// Adds the validation to its sheet. Called only once a rule is set, so a rule call that throws (a
+        /// Adds the validation to its sheet. Called only once a rule or a prompt is set, so a rule call that throws (a
         /// comma in a list value, say) leaves nothing half-built behind to fail again at save time.
         /// </param>
-        internal DataValidation(RangeReference range, Action<DataValidation> register)
+        internal DataValidation(Worksheet sheet, RangeReference range, Action<DataValidation> register)
         {
+            _sheet = sheet;
             Range = range;
             _register = register;
         }
 
         internal RangeReference Range { get; }
 
+        private bool _allowBlank = true;
+
         /// <summary>Allow the cell to be left empty. Defaults to true, matching Excel.</summary>
-        public bool AllowBlank { get; set; } = true;
+        public bool AllowBlank
+        {
+            get => _allowBlank;
+            set { _sheet.EnsureWritable(); _allowBlank = value; }
+        }
+
+        private bool _hideDropDown;
 
         /// <summary>Hide the in-cell drop-down arrow of a list validation.</summary>
-        public bool HideDropDown { get; set; }
+        public bool HideDropDown
+        {
+            get => _hideDropDown;
+            set { _sheet.EnsureWritable(); _hideDropDown = value; }
+        }
+
+        private string? _promptTitle;
 
         /// <summary>Title of the input prompt shown when the cell is selected.</summary>
-        public string? PromptTitle { get; set; }
+        public string? PromptTitle
+        {
+            get => _promptTitle;
+            set { _sheet.EnsureWritable(); _promptTitle = value; if (value != null) Register(); }
+        }
+
+        private string? _prompt;
 
         /// <summary>Text of the input prompt shown when the cell is selected.</summary>
-        public string? Prompt { get; set; }
+        public string? Prompt
+        {
+            get => _prompt;
+            set { _sheet.EnsureWritable(); _prompt = value; if (value != null) Register(); }
+        }
+
+        private string? _errorTitle;
 
         /// <summary>Title of the error alert.</summary>
-        public string? ErrorTitle { get; set; }
+        public string? ErrorTitle
+        {
+            get => _errorTitle;
+            set { _sheet.EnsureWritable(); _errorTitle = value; }
+        }
+
+        private string? _error;
 
         /// <summary>Text of the error alert.</summary>
-        public string? Error { get; set; }
+        public string? Error
+        {
+            get => _error;
+            set { _sheet.EnsureWritable(); _error = value; }
+        }
+
+        private ValidationErrorStyle _errorStyle;
 
         /// <summary>Severity of the error alert.</summary>
-        public ValidationErrorStyle ErrorStyle { get; set; }
+        public ValidationErrorStyle ErrorStyle
+        {
+            get => _errorStyle;
+            set { _sheet.EnsureWritable(); _errorStyle = value; }
+        }
 
         /// <summary>
         /// Restricts the cells to a fixed drop-down list. Excel limits an inline list to 255 characters
@@ -137,7 +182,7 @@ namespace SheetStream
 
         /// <summary>Restricts the cells to dates.</summary>
         public DataValidation Date(ValidationOperator op, DateTime value1, DateTime? value2 = null)
-            => Set("date", op, Num(ExcelDate.ToSerial(value1.Date)), value2.HasValue ? Num(ExcelDate.ToSerial(value2.Value.Date)) : null);
+            => Set("date", op, Num(value1), value2.HasValue ? Num(value2.Value) : null);
 
         /// <summary>Restricts the number of characters typed into the cells.</summary>
         public DataValidation TextLength(ValidationOperator op, int value1, int? value2 = null)
@@ -181,11 +226,28 @@ namespace SheetStream
             _operator = op;
             _formula1 = formula1;
             _formula2 = needsTwo ? formula2 : null;
-            _register(this);
+            Register();
             return this;
         }
 
-        private static string Num(double v) => v.ToString("R", CultureInfo.InvariantCulture);
+        private bool _registered;
+
+        private void Register()
+        {
+            if (_registered) return;
+            _register(this);
+            _registered = true;
+        }
+
+        private static string Num(double v)
+            => double.IsNaN(v) || double.IsInfinity(v) ? throw new ArgumentException("The bound of a validation must be a number, not NaN or infinity.") : v.ToString("R", CultureInfo.InvariantCulture);
+
+        private static string Num(DateTime v)
+        {
+            var serial = ExcelDate.ToSerial(v.Date);
+            return serial >= 0 ? Num(serial) : throw new ArgumentException($"Excel has no dates before 1900, so {v:yyyy-MM-dd} cannot be the bound of a validation.");
+        }
+
         private static string Num(long v) => v.ToString(CultureInfo.InvariantCulture);
 
         private static string ToXml(ValidationOperator op) => op switch
@@ -203,10 +265,9 @@ namespace SheetStream
         /// <summary>Writes one <c>dataValidation</c> element (CT_DataValidation: formula1, formula2).</summary>
         internal void WriteTo(XmlWriter w)
         {
-            if (_type == null) throw new InvalidOperationException($"The data validation on {Range} has no rule. Call List, WholeNumber, Decimal, Date, TextLength or Custom.");
             w.WriteStartElement("dataValidation");
-            w.WriteAttributeString("type", _type);
-            if (_type != "list" && _type != "custom" && _operator != ValidationOperator.Between) w.WriteAttributeString("operator", ToXml(_operator));
+            if (_type != null) w.WriteAttributeString("type", _type);
+            if (_type != null && _type != "list" && _type != "custom" && _operator != ValidationOperator.Between) w.WriteAttributeString("operator", ToXml(_operator));
             if (ErrorStyle == ValidationErrorStyle.Warning) w.WriteAttributeString("errorStyle", "warning");
             else if (ErrorStyle == ValidationErrorStyle.Information) w.WriteAttributeString("errorStyle", "information");
             if (AllowBlank) w.WriteAttributeString("allowBlank", "1");
@@ -219,7 +280,7 @@ namespace SheetStream
             if (PromptTitle != null) w.WriteAttributeString("promptTitle", Limit(PromptTitle, 32));
             if (Prompt != null) w.WriteAttributeString("prompt", Limit(Prompt, 255));
             w.WriteAttributeString("sqref", Range.ToString());
-            w.WriteElementString("formula1", XmlTextUtil.Sanitize(_formula1!));
+            if (_formula1 != null) w.WriteElementString("formula1", XmlTextUtil.Sanitize(_formula1));
             if (_formula2 != null) w.WriteElementString("formula2", _formula2);
             w.WriteEndElement();
         }

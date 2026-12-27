@@ -21,14 +21,15 @@ namespace SheetStream
         /// written (rows above, or cells to the left on the same row), rectangular ranges, <c>+ - * /</c>, unary
         /// minus, a <c>%</c> suffix, parentheses, and <c>SUM</c>, <c>AVERAGE</c>, <c>COUNT</c>, <c>COUNTA</c>,
         /// <c>MIN</c>, <c>MAX</c>, <c>ROUND</c> and <c>ABS</c>. A formula that uses anything else, references a
-        /// row not yet written or another sheet, or would produce an error (such as a division by zero) is
+        /// row not yet written or another sheet, or would produce an error (a division by zero, a total over an error cell) is
         /// written exactly as before: without a cached value, and Excel computes it on open. A wrong value is
         /// never written. A formula that does get a value counts as a numeric cell for later formulas, so a
         /// grand total over subtotals works.
         /// </para>
         /// <para>
         /// Cost: the sheet remembers every value written, about 8 bytes per cell of every column that holds
-        /// numbers, which is why this is opt-in. Values written through <c>WriteCell</c>, <c>LoadFrom*</c> and
+        /// numbers, which is why this is opt-in. A running total (<c>SUM(A$1:A500)</c> on row 500) only adds its new rows; formulas
+        /// that keep reading large ranges anew stop getting a value after a billion cells, so an export never stands still. Values written through <c>WriteCell</c>, <c>LoadFrom*</c> and
         /// <c>Cells[...]</c> are all seen. Rows copied from a template (<c>Worksheets.Open</c>) are not: a
         /// formula referencing a template row gets no cached value.
         /// </para>
@@ -63,8 +64,11 @@ namespace SheetStream
         /// <summary>Records a numeric cell (numbers, dates and durations as serials, cached formula results).</summary>
         internal void RecordNumber(int row, int column, double value) => _formulaValues?.SetNumber(row, column, value);
 
-        /// <summary>Records a cell that holds non-numeric content (text, boolean, error, text or boolean formula result).</summary>
+        /// <summary>Records a cell that holds non-numeric content (text, boolean, text or boolean formula result).</summary>
         internal void RecordText(int row, int column) => _formulaValues?.SetText(row, column);
+
+        /// <summary>Records an error cell: a total over it is an error too, and not the sum of the rest.</summary>
+        internal void RecordError(int row, int column) => _formulaValues?.SetError(row, column);
 
         /// <summary>Records a cell whose value is not known here (a formula written without a cached result).</summary>
         internal void RecordUnknown(int row, int column) => _formulaValues?.SetUnknown(row, column);
@@ -82,7 +86,7 @@ namespace SheetStream
             switch (cell.Value)
             {
                 case null:
-                    if (cell.Formula != null) _formulaValues.SetUnknown(row, column);
+                    if (cell.HasFormula || cell.Formula != null) _formulaValues.SetUnknown(row, column);
                     break;
                 case double d: _formulaValues.SetNumber(row, column, d); break;
                 case DateTime date:
@@ -90,6 +94,7 @@ namespace SheetStream
                     _formulaValues.SetNumber(row, column, ExcelDate.ToSerial(date, _templateSource != null && _templateSource.Date1904));
                     break;
                 case TimeSpan span: _formulaValues.SetNumber(row, column, span.TotalDays); break;
+                case Reading.ExcelErrorValue _: _formulaValues.SetError(row, column); break;
                 default: _formulaValues.SetText(row, column); break;
             }
         }

@@ -55,12 +55,26 @@ namespace SheetStream.Analyzers
             }
             if (created == null) return;
 
+            // Locals that hold the workbook of such a package: it can be saved through Workbook.Package as well.
+            var workbooks = new Dictionary<ILocalSymbol, ILocalSymbol>(SymbolEqualityComparer.Default);
+            foreach (var block in context.OperationBlocks)
+                foreach (var operation in block.Descendants())
+                    if (operation is IVariableDeclaratorOperation declarator && WorkbookOwner(declarator.GetVariableInitializer()?.Value) is ILocalSymbol owner && created.ContainsKey(owner))
+                        workbooks[declarator.Symbol] = owner;
+
             // One pass over every use of those locals: a Save() call or anything that lets the package leave
             // the method clears the local.
             foreach (var block in context.OperationBlocks)
             {
                 foreach (var operation in block.Descendants())
                 {
+                    if (operation is IPropertyReferenceOperation back && back.Property.Name == "Package")
+                    {
+                        var owner = WorkbookOwner(back.Instance)
+                            ?? (back.Instance is ILocalReferenceOperation workbook && workbooks.TryGetValue(workbook.Local, out var o) ? o : null);
+                        if (owner != null && created.Remove(owner) && created.Count == 0) return;
+                        continue;
+                    }
                     if (!(operation is ILocalReferenceOperation reference) || !created.ContainsKey(reference.Local)) continue;
                     if (IsSaved(reference) || Escapes(reference)) created.Remove(reference.Local);
                     if (created.Count == 0) return;
@@ -69,6 +83,13 @@ namespace SheetStream.Analyzers
 
             foreach (var pair in created)
                 context.ReportDiagnostic(Diagnostic.Create(Rules.PackageNeverSaved, pair.Value.Syntax.GetLocation(), pair.Key.Name));
+        }
+
+        /// <summary>The package variable in <c>package.Workbook</c>, or null for any other expression.</summary>
+        private static ILocalSymbol? WorkbookOwner(IOperation? value)
+        {
+            while (value is IConversionOperation conversion) value = conversion.Operand;
+            return value is IPropertyReferenceOperation property && property.Property.Name == "Workbook" && property.Instance is ILocalReferenceOperation local ? local.Local : null;
         }
 
         /// <summary>True for <c>new ExcelPackage(...)</c> and for the static factories that return a package.</summary>

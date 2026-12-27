@@ -1,0 +1,34 @@
+# Damages thousands of workbooks in new ways every night. The tests of a pull request damage the same few hundred each time,
+# so that a failure there is never a matter of luck; this run is the one that explores.
+name: Fuzz
+
+on:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+    inputs:
+      seed:
+        description: Seed of an earlier run, to repeat it
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      SHEETSTREAM_FUZZ_ITERATIONS: 3000
+      SHEETSTREAM_FUZZ_SEED: ${{ inputs.seed || github.run_number }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+      - name: Fuzz
+        run: |
+          echo "Seed $SHEETSTREAM_FUZZ_SEED"
+          dotnet test tests/SheetStream.Tests -f net10.0 -c Release --filter "FullyQualifiedName~Fuzz"

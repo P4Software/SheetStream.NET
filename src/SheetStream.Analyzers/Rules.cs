@@ -57,7 +57,18 @@ namespace SheetStream.Analyzers
             category: Category,
             defaultSeverity: DiagnosticSeverity.Warning,
             isEnabledByDefault: true,
-            description: "An ExcelPackage finishes its workbook only when Save() is called. Dispose does not save, because it also runs when the code building the workbook throws half-way, and a file that looks complete but is not would be worse than no file. This rule reports a package that a method creates and never saves; it stays silent when the package is passed to other code, returned or stored, since that code may save it.",
+            description: "An ExcelPackage finishes its workbook only when Save() is called. Dispose does not save, because it also runs when the code building the workbook throws half-way, and a file that looks complete but is not would be worse than no file. This rule reports a package that a method creates and never saves; it stays silent when the package is passed to other code, returned or stored, since that code may save it. To read a workbook without changing it, use ExcelReader, which has nothing to save.",
             helpLinkUri: HelpPage + "#ss0004");
+
+        /// <summary>SS0005: a <c>RowWriter</c> kept in a variable is written to after the next row was started.</summary>
+        public static readonly DiagnosticDescriptor StaleRowWriter = new DiagnosticDescriptor(
+            id: "SS0005",
+            title: "Row writer used after the next row was started",
+            messageFormat: "'{0}' is written to after another row of worksheet '{1}' was started, so its cells land in that row. Finish each row before starting the next one.",
+            category: Category,
+            defaultSeverity: DiagnosticSeverity.Warning,
+            isEnabledByDefault: true,
+            description: "Row() returns the same writer for every row of a sheet, because rows are streamed one after the other. A writer kept from an earlier Row() call writes into the row that is open now. Write the cells of a row before calling Row() again, or use Cells[row, column], which allows any order.",
+            helpLinkUri: HelpPage + "#ss0005");
     }
 }

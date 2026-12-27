@@ -104,10 +104,52 @@ namespace SheetStream
         private bool _date1904;         // The workbook (a template or an edited file) counts dates from 1904.
         private int _lastStyleId;
 
-        // Row style combined with a date / date-time / duration format, derived once per row on first use.
-        private CellStyle? _rowDateStyle;
-        private CellStyle? _rowDateTimeStyle;
-        private CellStyle? _rowDurationStyle;
+        private CellStyle?[]? _columnStyles; // Styles of whole columns, by column; null when the sheet has none.
+
+        // The row's style, and each column's, combined with a date, date-time, duration or time format (see TimeKind). Derived
+        // on first use: once per row for the row's style, once per sheet for a column's.
+        private const int TimeKinds = 4;
+        private readonly CellStyle?[] _rowTimeStyles = new CellStyle?[TimeKinds];
+        private CellStyle?[]? _columnTimeStyles;
+
+        private enum TimeKind { Date, DateTime, Duration, Time }
+
+        /// <summary>The style of a cell at the current column that is written without one: the row's, else the column's.</summary>
+        private CellStyle? Inherited
+            => _rowStyle ?? (_columnStyles != null && NextColumn < _columnStyles.Length ? _columnStyles[NextColumn] : null);
+
+        /// <summary>
+        /// The style of a date or time written without one. A row or column style (a fill, say) must not turn it into a bare
+        /// number, so the format is merged into it, unless it has a number format of its own.
+        /// </summary>
+        private CellStyle TimeStyle(TimeKind kind)
+        {
+            var styles = _sheet.Workbook.Styles;
+            var inherited = Inherited;
+            if (inherited == null)
+                return kind switch
+                {
+                    TimeKind.Date => styles.DateStyle,
+                    TimeKind.DateTime => styles.DateTimeStyle,
+                    TimeKind.Duration => styles.DurationStyle,
+                    _ => styles.TimeStyle,
+                };
+            CellStyle?[] derived;
+            var index = (int)kind;
+            if (_rowStyle != null) derived = _rowTimeStyles;
+            else
+            {
+                derived = _columnTimeStyles ??= new CellStyle?[_columnStyles!.Length * TimeKinds];
+                index += NextColumn * TimeKinds;
+            }
+            return derived[index] ??= styles.WithNumberFormat(inherited, kind switch
+            {
+                TimeKind.Date => "mm-dd-yy",
+                TimeKind.DateTime => "m/d/yy h:mm",
+                TimeKind.Duration => NumberFormats.Duration,
+                _ => NumberFormats.Time,
+            });
+        }
 
         // Renders rich text runs, the one kind of cell that still needs an XmlWriter. See WriteRichText.
         private XmlWriter? _fragment;
@@ -154,7 +196,17 @@ namespace SheetStream
             if (!IsOpen) return;
             _observe = _sheet.ShouldObserveRow(RowIndex);
             _tableHeaderRow = _sheet.IsTableHeaderRow(RowIndex);
-            _plainRow = _rowStyle == null && !_alwaysWriteReference && !_observe && !_cache;
+            _plainRow = _rowStyle == null && _columnStyles == null && !_alwaysWriteReference && !_observe && !_cache;
+        }
+
+        /// <summary>Checks the options of a row before anything changes, so that a refused row can be started again.</summary>
+        internal void EnsureUsable(RowOptions options)
+        {
+            _stream?.ThrowIfFaulted();
+            _sheet.Workbook.Styles.RequireOwn(options.Style, nameof(options));
+            var h = options.Height;
+            if (h.HasValue && !(h.Value >= 0 && h.Value <= 409)) throw new ArgumentOutOfRangeException(nameof(options), h.Value, "Row height must be between 0 and 409 points.");
+            if (options.OutlineLevel < 0 || options.OutlineLevel > 7) throw new ArgumentOutOfRangeException(nameof(options), options.OutlineLevel, "Outline level must be between 0 and 7.");
         }
 
         /// <summary>
@@ -176,23 +228,16 @@ namespace SheetStream
             _sharedStrings = workbook.SharedStrings;
             var style = options?.Style;
             _rowStyle = style != null && !style.IsDefault ? style : null;
-            _rowDateStyle = _rowDateTimeStyle = _rowDurationStyle = null;
+            if (_rowStyle != null) Array.Clear(_rowTimeStyles, 0, TimeKinds);
+            _columnStyles = _sheet.ColumnStyles;
             _observe = _sheet.ShouldObserveRow(rowIndex);
             _tableHeaderRow = _observe && _sheet.IsTableHeaderRow(rowIndex);
             _cache = _sheet.IsCachingFormulaResults;
-            _plainRow = _rowStyle == null && !_alwaysWriteReference && !_observe && !_cache;
+            _plainRow = _rowStyle == null && _columnStyles == null && !_alwaysWriteReference && !_observe && !_cache;
             _rowDigitsLength = Utf8Numbers.Format(rowIndex, _rowDigits, 0);
 
             _styles = workbook.Styles;
             _date1904 = workbook.Template != null && workbook.Template.Date1904;
-
-            // Checked before the row is marked open, so a bad height or style leaves nothing half written.
-            if (options != null)
-            {
-                _styles.RequireOwn(style, nameof(options));
-                var h = options.Height;
-                if (h.HasValue && (h.Value < 0 || h.Value > 409)) throw new ArgumentOutOfRangeException(nameof(options), h.Value, "Row height must be between 0 and 409 points.");
-            }
 
             IsOpen = true;
             if (_stream != null) BeginDirect(options);
@@ -380,7 +425,7 @@ namespace SheetStream
         {
             if (value == null) return WriteEmpty(style);
             // One compare per text cell, before anything of the cell exists (see CellText).
-            if (value.Length > CellText.MaxLength) CellText.EnsureFits(value.Length, nameof(value));
+            if (value.Length > CellText.MaxLength) EnsureFits(value.Length, nameof(value));
             switch (_stringStorage)
             {
                 case StringStorage.Auto: return WriteAutoString(value, style);
@@ -396,7 +441,7 @@ namespace SheetStream
         public RowWriter WriteInlineString(string? value, CellStyle? style = null)
         {
             if (value == null) return WriteEmpty(style);
-            if (value.Length > CellText.MaxLength) CellText.EnsureFits(value.Length, nameof(value));
+            if (value.Length > CellText.MaxLength) EnsureFits(value.Length, nameof(value));
             EnsureOpen();
             EnsureColumn();
             return WriteInlineCore(value, style);
@@ -414,7 +459,7 @@ namespace SheetStream
         private RowWriter WriteInlineCore(string value, CellStyle? style, bool shareIfChanged = false)
         {
             // The common cell (no style, no address, plain text) is composed in one go; anything else takes the general route.
-            if (style == null && _rowStyle == null && !_alwaysWriteReference && NextColumn == _lastWrittenColumn + 1 && NextColumn <= CellReference.MaxColumns
+            if (style == null && _rowStyle == null && _columnStyles == null && !_alwaysWriteReference && NextColumn == _lastWrittenColumn + 1 && NextColumn <= CellReference.MaxColumns
                 && TryAppendInlineText(value, dense: true))
             {
                 // The cell's closing tags are already in the buffer (see TryAppendInlineText).
@@ -740,7 +785,7 @@ namespace SheetStream
             foreach (var run in runs)
                 if (run == null) throw new ArgumentException("Runs cannot be null.", nameof(runs));
             // Excel counts the runs together, as one text.
-            CellText.EnsureFits(CellText.Length(runs), nameof(runs));
+            EnsureFits(CellText.Length(runs), nameof(runs));
             EnsureOpen();
             // Before the runs are rendered into the buffer the next rich-text cell reuses: a cell refused here must leave nothing in it.
             EnsureColumn();
@@ -810,15 +855,27 @@ namespace SheetStream
             }
             return bytes;
         }
+
+        private void EnsureFits(long length, string parameterName)
+        {
+            if (length > CellText.MaxLength) throw CellText.TooLong(length, parameterName, _sheet.Name, RowIndex, NextColumn);
+        }
+
         /// <summary>
         /// Writes a text cell that links to a web page, file or e-mail address (<c>mailto:</c>). The built-in
         /// Hyperlink style is used unless another style is given.
         /// </summary>
+        /// <remarks>
+        /// Characters that a link cannot carry, such as spaces, quotes and braces, are encoded, and Windows paths
+        /// (<c>C:\Reports\q4.pdf</c>, <c>\\server\share\q4.pdf</c>) become file links. An address that cannot be stored at all,
+        /// such as <c>http://</c>, throws an <see cref="ArgumentException"/> and leaves the row as it was, so the text can
+        /// still be written with <see cref="WriteCell(string, CellStyle)"/>. A tooltip is cut to the 255 characters Excel shows.
+        /// </remarks>
         public RowWriter WriteHyperlink(string text, string url, CellStyle? style = null, string? tooltip = null)
         {
             if (string.IsNullOrWhiteSpace(url)) throw new ArgumentException("URL cannot be empty.", nameof(url));
             // The link is registered before the cell is written, so the text is checked first: a refused cell must not leave a link behind.
-            CellText.EnsureFits((text ?? url).Length, nameof(text));
+            EnsureFits((text ?? url).Length, nameof(text));
             EnsureOpen();
             EnsureColumn(); // A link registered for a column the cell cannot be written to would be left behind and break the save.
             _styles!.RequireOwn(style, nameof(style)); // Likewise.
@@ -831,7 +888,7 @@ namespace SheetStream
         public RowWriter WriteInternalLink(string text, string location, CellStyle? style = null, string? tooltip = null)
         {
             if (string.IsNullOrWhiteSpace(location)) throw new ArgumentException("Location cannot be empty.", nameof(location));
-            CellText.EnsureFits((text ?? location).Length, nameof(text));
+            EnsureFits((text ?? location).Length, nameof(text));
             EnsureOpen();
             EnsureColumn();
             _styles!.RequireOwn(style, nameof(style));
@@ -855,8 +912,30 @@ namespace SheetStream
             return this;
         }
 
-        /// <summary>Writes a numeric cell.</summary>
-        public RowWriter WriteCell(float value, CellStyle? style = null) => WriteCell((double)value, style);
+        /// <summary>Writes a numeric cell with the digits the <see cref="float"/> shows: 19.99f is written as 19.99.</summary>
+        public RowWriter WriteCell(float value, CellStyle? style = null) => WriteCell(Widen(value), style);
+
+        /// <summary>The double with the shortest text of a float; a cast keeps the float's binary noise (19.989999771118164).</summary>
+        private static double Widen(float value)
+        {
+            if (float.IsNaN(value) || float.IsInfinity(value)) return value;
+#if NET8_0_OR_GREATER
+            Span<char> text = stackalloc char[32];
+            return value.TryFormat(text, out var length, default, CultureInfo.InvariantCulture)
+                ? double.Parse(text.Slice(0, length), NumberStyles.Float, CultureInfo.InvariantCulture)
+                : value;
+#else
+            // Seven digits are enough for most values and cost no garbage; the rest need up to nine.
+            var size = Math.Abs(value);
+            if (size == 0) return value;
+            if (size > 1e-6f && size < 1e27f)
+            {
+                var seven = (double)(decimal)value;
+                if ((float)seven == value) return seven;
+            }
+            return double.Parse(value.ToString("R", CultureInfo.InvariantCulture), NumberStyles.Float, CultureInfo.InvariantCulture);
+#endif
+        }
 
         /// <summary>Writes a numeric cell.</summary>
         public RowWriter WriteCell(int value, CellStyle? style = null)
@@ -872,7 +951,10 @@ namespace SheetStream
             return this;
         }
 
-        /// <summary>Writes a numeric cell. Values beyond 2^53 lose precision in Excel, which stores all numbers as doubles.</summary>
+        /// <summary>
+        /// Writes a numeric cell. Excel shows and copies 15 significant digits, so of a longer number (a card number, a
+        /// database key such as 1234567890123456789) the last digits become zeros. Write those as text: <c>WriteCell(id.ToString())</c>.
+        /// </summary>
         public RowWriter WriteCell(long value, CellStyle? style = null)
         {
             EnsureOpen();
@@ -885,6 +967,13 @@ namespace SheetStream
             EndCellRaw(_observe ? NumberText(value) : null);
             return this;
         }
+
+        /// <summary>Writes a numeric cell. See <see cref="WriteCell(long, CellStyle?)"/> about numbers of more than 15 digits.</summary>
+        public RowWriter WriteCell(ulong value, CellStyle? style = null)
+            => value <= long.MaxValue ? WriteCell((long)value, style) : WriteCell((double)value, style);
+
+        /// <summary>Writes a text cell of one character.</summary>
+        public RowWriter WriteCell(char value, CellStyle? style = null) => WriteCell(value.ToString(), style);
 
         /// <summary>Writes a numeric cell. Excel keeps 15 significant digits.</summary>
         public RowWriter WriteCell(decimal value, CellStyle? style = null)
@@ -915,19 +1004,15 @@ namespace SheetStream
         /// <summary>
         /// Writes a date cell. Excel stores dates as serial numbers, so the value is written as
         /// Excel's serial for that moment and, when no style is given, formatted with a built-in date or
-        /// date-time format depending on whether the value has a time component.
+        /// date-time format depending on whether the value has a time component. Excel has no dates before 1900 (1904 in
+        /// a workbook that counts from then): such a date is written as text, <c>1899-12-31</c>, as Excel keeps one that is typed.
         /// </summary>
         public RowWriter WriteCell(DateTime value, CellStyle? style = null)
         {
             EnsureOpen();
             if (_tableHeaderRow && _sheet.IsTableHeaderCell(RowIndex, NextColumn, out var header)) return WriteCell(header ?? HeaderText(value, style), style);
-            var styles = _sheet.Workbook.Styles;
-            CellStyle effective;
-            if (style != null) effective = style;
-            else if (_rowStyle == null) effective = value.TimeOfDay == TimeSpan.Zero ? styles.DateStyle : styles.DateTimeStyle;
-            // A row style (e.g. zebra fill) must not turn the date into a serial number: merge in a date format.
-            else if (value.TimeOfDay == TimeSpan.Zero) effective = _rowDateStyle ??= styles.WithNumberFormat(_rowStyle, "mm-dd-yy");
-            else effective = _rowDateTimeStyle ??= styles.WithNumberFormat(_rowStyle, "m/d/yy h:mm");
+            if (!ExcelDate.CanStore(value, _date1904)) return WriteCell(value.ToString(value.TimeOfDay == TimeSpan.Zero ? "yyyy-MM-dd" : "yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture), style);
+            var effective = style ?? TimeStyle(value.TimeOfDay == TimeSpan.Zero ? TimeKind.Date : TimeKind.DateTime);
             // Not ToOADate: Excel's serials differ from OLE dates before 1 March 1900 (see ExcelDate).
             var serial = ExcelDate.ToSerial(value, _date1904);
             BeginCellRaw(effective, null);
@@ -943,14 +1028,25 @@ namespace SheetStream
         /// <summary>Writes the local date-time of a <see cref="DateTimeOffset"/>; the offset itself is not stored (Excel has no time zones).</summary>
         public RowWriter WriteCell(DateTimeOffset value, CellStyle? style = null) => WriteCell(value.DateTime, style);
 
+#if NET8_0_OR_GREATER
+        /// <summary>Writes a date cell, like <see cref="WriteCell(DateTime, CellStyle?)"/> without a time.</summary>
+        public RowWriter WriteCell(DateOnly value, CellStyle? style = null) => WriteCell(value.ToDateTime(TimeOnly.MinValue), style);
+
+        /// <summary>Writes a time of day as a fraction of a day with the <c>h:mm:ss</c> format unless a style is given.</summary>
+        public RowWriter WriteCell(TimeOnly value, CellStyle? style = null)
+        {
+            EnsureOpen();
+            if (_tableHeaderRow && _sheet.IsTableHeaderCell(RowIndex, NextColumn, out var header)) return WriteCell(header ?? value.ToString("HH:mm:ss", CultureInfo.InvariantCulture), style);
+            return WriteCell(value.ToTimeSpan().TotalDays, style ?? TimeStyle(TimeKind.Time));
+        }
+#endif
+
         /// <summary>Writes a duration as a fraction of days with the <c>[h]:mm:ss</c> format unless a style is given.</summary>
         public RowWriter WriteCell(TimeSpan value, CellStyle? style = null)
         {
             EnsureOpen();
             if (_tableHeaderRow && _sheet.IsTableHeaderCell(RowIndex, NextColumn, out var header)) return WriteCell(header ?? HeaderText(value, style), style);
-            var styles = _sheet.Workbook.Styles;
-            var effective = style ?? (_rowStyle == null ? styles.DurationStyle : _rowDurationStyle ??= styles.WithNumberFormat(_rowStyle, NumberFormats.Duration));
-            BeginCellRaw(effective, null);
+            BeginCellRaw(style ?? TimeStyle(TimeKind.Duration), null);
             AppendFixed(ValueOpen);
             AppendNumber(value.TotalDays);
             AppendFixed(ValueClose);
@@ -981,11 +1077,15 @@ namespace SheetStream
                 case sbyte sb: return WriteCell((int)sb, style);
                 case ushort us: return WriteCell((int)us, style);
                 case uint ui: return WriteCell((long)ui, style);
-                case ulong ul: return WriteCell((double)ul, style);
+                case ulong ul: return WriteCell(ul, style);
                 case bool bo: return WriteCell(bo, style);
                 case DateTime dt: return WriteCell(dt, style);
                 case DateTimeOffset dto: return WriteCell(dto, style);
                 case TimeSpan ts: return WriteCell(ts, style);
+#if NET8_0_OR_GREATER
+                case DateOnly day: return WriteCell(day, style);
+                case TimeOnly time: return WriteCell(time, style);
+#endif
                 case RichText rt: return WriteRichText(style, rt);
                 case RichText[] rts: return WriteRichText(style, rts);
                 case char c: return WriteCell(c.ToString(), style);
@@ -996,11 +1096,19 @@ namespace SheetStream
                 // type name into the sheet would be a silent mistake, so say what to write instead.
                 case CellStyle _: throw new ArgumentException("A CellStyle was passed as a cell value. Use WriteCell(value, style) for one cell, or WriteCells(style, new[] { \"a\", \"b\" }) for several: the values go in a collection after the style.", nameof(value));
                 case IFormattable fmt: return WriteCell(fmt.ToString(null, CultureInfo.InvariantCulture), style);
+                // A list or a byte array has no text of its own: the name of its type would end up in the cell.
+                case System.Collections.IEnumerable _: throw NotOneValue(value, RowIndex, NextColumn);
                 default: return WriteCell(value.ToString(), style);
             }
         }
 
-        /// <summary>Writes several cells from left to right using <see cref="WriteCell(object?, CellStyle?)"/>.</summary>
+        internal static ArgumentException NotOneValue(object value, int row, int column)
+            => new ArgumentException($"A {value.GetType().Name} cannot be the value of cell {CellReference.ToA1(row, column)}: a cell holds one value. Write its items with WriteCells(list.Cast<object>().ToArray()) or in a loop, and bytes as text (Convert.ToBase64String).", nameof(value));
+
+        /// <summary>
+        /// Writes several cells from left to right using <see cref="WriteCell(object?, CellStyle?)"/>. A list of anything but
+        /// objects is a single argument here, not the values, and throws: pass <c>list.Cast&lt;object&gt;().ToArray()</c>.
+        /// </summary>
         public RowWriter WriteCells(params object?[] values)
         {
             if (values == null) throw new ArgumentNullException(nameof(values));
@@ -1090,7 +1198,7 @@ namespace SheetStream
         public RowWriter WriteFormula(string formula, string cachedValue, CellStyle? style = null)
         {
             if (cachedValue == null) throw new ArgumentNullException(nameof(cachedValue));
-            CellText.EnsureFits(cachedValue.Length, nameof(cachedValue));
+            EnsureFits(cachedValue.Length, nameof(cachedValue));
             var text = PrepareFormula(formula);
             BeginCellRaw(style, TypeStr);
             AppendFormula(text);
@@ -1135,10 +1243,15 @@ namespace SheetStream
             FormulaText.EnsureWellFormed(formula, nameof(formula));
             EnsureOpen();
             EnsureColumn(); // Before the workbook is marked as holding formulas: a refused formula leaves nothing behind.
-            _sheet.Workbook.HasFormulas = true;
             var text = formula.Trim();
             if (text[0] == '=') text = text.Substring(1);
-            return _sheet.Workbook.TemplateColumns is TableColumnUses columns ? columns.FollowCaller(text, _sheet.Name) : text;
+            if (_sheet.Workbook.TemplateColumns is TableColumnUses columns)
+            {
+                text = columns.FollowCaller(text, _sheet.Name);
+                FormulaText.EnsureFits(text, FormulaText.MaxLength, nameof(formula)); // A new column name can be longer.
+            }
+            _sheet.Workbook.HasFormulas = true;
+            return text;
         }
 
         /// <summary>Appends the closing <c>&gt;</c> of the cell's start tag and its <c>&lt;f&gt;</c> element.</summary>
@@ -1179,7 +1292,7 @@ namespace SheetStream
             if (_alwaysWriteReference || NextColumn != _lastWrittenColumn + 1)
                 _w.WriteAttributeString("r", CellReference.ColumnLetters(NextColumn) + RowIndex.ToString(CultureInfo.InvariantCulture));
             _lastWrittenColumn = NextColumn;
-            var effective = style ?? _rowStyle;
+            var effective = style ?? Inherited;
             _lastStyleId = effective?.Id ?? 0;
             if (effective != null && !effective.IsDefault)
                 _w.WriteAttributeString("s", effective.Id.ToString(CultureInfo.InvariantCulture));
@@ -1199,13 +1312,13 @@ namespace SheetStream
             AppendText(errorCode);
             EnsureRoom(CellReserve);
             AppendFixed(ValueClose);
-            if (_cache) _sheet.RecordText(RowIndex, NextColumn);
+            if (_cache) _sheet.RecordError(RowIndex, NextColumn);
             EndCellRaw(errorCode);
             return this;
         }
 
         /// <summary>The text of a value in the header cell of a table, which Excel only accepts as text.</summary>
-        private string HeaderText(object value, CellStyle? style) => _styles!.HeaderText(value, (style ?? _rowStyle)?.Id ?? 0, _date1904);
+        private string HeaderText(object value, CellStyle? style) => _styles!.HeaderText(value, (style ?? Inherited)?.Id ?? 0, _date1904);
 
         /// <summary>
         /// Refuses a formula in the header cell of a table unless its result is given as text: Excel compares the stored
@@ -1314,7 +1427,7 @@ namespace SheetStream
             }
             _lastWrittenColumn = NextColumn;
 
-            var effective = style ?? _rowStyle;
+            var effective = style ?? Inherited;
             _lastStyleId = effective?.Id ?? 0;
             if (effective != null && !effective.IsDefault)
             {
@@ -1327,8 +1440,8 @@ namespace SheetStream
 
         private void EndCellRaw(string? displayText)
         {
-            if (_observe && displayText != null) _sheet.Observe(RowIndex, NextColumn, displayText, _lastStyleId);
-            NextColumn++;
+            var column = NextColumn++; // The cell is written: a text measurer that throws below must not leave its column to be used again.
+            if (_observe && displayText != null) _sheet.Observe(RowIndex, column, displayText, _lastStyleId);
         }
 
         /// <summary>Hands everything staged so far on, in order. Does nothing when the buffer is empty.</summary>

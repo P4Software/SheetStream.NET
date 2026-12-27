@@ -62,13 +62,13 @@ public class GeneratedMapperTests
         Assert.Equal(typeof(int), m.MemberType(0));
         Assert.Equal(typeof(double?), m.MemberType(8));
         Assert.Equal(typeof(string), m.MemberType(3));
-        Assert.False(m.CanSet(9)); // init-only Key
+        Assert.True(m.CanSet(9));  // init-only Key, through an UnsafeAccessor
         Assert.True(m.CanSet(2));  // public field
         Assert.Equal(0, m.FindColumn("order #"));
         Assert.Equal(0, m.FindColumn("ID")); // member name, case-insensitive
         Assert.Equal(3, m.FindColumn("Customer name"));
         Assert.Equal(3, m.FindColumn("Customer"));
-        Assert.Equal(-1, m.FindColumn("Key"));    // not settable
+        Assert.Equal(9, m.FindColumn("Key"));
         Assert.Equal(-1, m.FindColumn("Secret")); // ignored
         Assert.Equal(-1, m.FindColumn("nope"));
 
@@ -148,8 +148,7 @@ public class GeneratedMapperTests
                 Assert.Equal(o.Shipped?.DateTime, back.Shipped?.DateTime);
                 Assert.Equal(o.Flags, back.Flags);
                 Assert.Equal("hidden", back.Secret);
-                // Init-only members cannot be assigned from generated code; reflection still sets them.
-                Assert.Equal(Guid.Empty, back.Key);
+                Assert.Equal(o.Key, back.Key); // Init-only.
             }
             Assert.Equal(orders[i].Key, viaReflection[i].Key);
             Assert.Equal(orders[i].Big, viaReflection[i].Big);

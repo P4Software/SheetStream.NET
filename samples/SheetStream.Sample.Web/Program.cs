@@ -20,18 +20,18 @@ var app = builder.Build();
 app.UseDefaultFiles();
 app.UseStaticFiles();
 
-// Excel's hard limit is 1,048,576 rows per sheet; one row is taken by the header.
-const int MaxRows = 1_048_575;
+// Excel's hard limit is 1,048,576 rows per sheet; the header, a blank row and the totals take three.
+const int MaxRows = 1_048_573;
 const int DefaultRows = 50_000;
 
 // ------------------------------------------------------------------------------------------------------
 // Pattern 1: a large export streamed from an async source (EF Core, Dapper, a paged API, ...).
 // ------------------------------------------------------------------------------------------------------
-app.MapGet("/orders.xlsx", (int? rows) =>
+app.MapGet("/orders.xlsx", (string? rows) =>
 {
-    // Minimal APIs bind `?rows=N` to the int? parameter; anything out of range is clamped rather than rejected
-    // so a typo never produces an error page where a person expected a download.
-    var count = Math.Clamp(rows ?? DefaultRows, 1, MaxRows);
+    // Taken as text, because a minimal API answers 400 to `?rows=abc` for an int. A value out of range is clamped and
+    // anything else means the default, so a typo never produces an error page where a person expected a download.
+    var count = long.TryParse(rows, NumberStyles.Integer, CultureInfo.InvariantCulture, out var n) ? (int)Math.Clamp(n, 1, MaxRows) : DefaultRows;
 
     // COPY THIS: ExcelResults.Excel builds the workbook into a temp file and copies it to the response
     // asynchronously, so memory stays flat, Content-Length is exact and no synchronous I/O touches the body.

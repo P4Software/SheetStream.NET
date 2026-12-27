@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <!-- netstandard2.0 keeps the package usable from .NET Framework 4.7.2+; net8.0 is the modern LTS target. -->
+    <!-- netstandard2.0 keeps the package usable from .NET Framework 4.7.2+; net8.0 is the build for every modern .NET, from 8 on. -->
     <TargetFrameworks>netstandard2.0;net8.0</TargetFrameworks>
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
@@ -11,7 +11,7 @@
     <IsPackable>true</IsPackable>
 
     <PackageId>SheetStream.NET</PackageId>
-    <Version>0.7.4</Version>
+    <Version>0.8.0</Version>
     <Authors>P4 Software</Authors>
     <Company>P4 Software</Company>
     <Description>Lightweight, dependency-free, MIT-licensed .xlsx library for .NET: streaming writer with tables, charts, pictures, conditional formatting, validation, protection and AutoFit, plus a streaming reader. A free alternative to EPPlus.</Description>
@@ -33,9 +33,10 @@
     <Deterministic>true</Deterministic>
 
     <!-- Packing compares the public API with the last release and fails on a removed or changed member, so a
-         breaking change cannot ship by accident. Raise the baseline after each release. -->
+         breaking change cannot ship by accident. The baseline is the last release: raise it in the commit that raises Version.
+         The release workflow stops when it is another one. -->
     <EnablePackageValidation>true</EnablePackageValidation>
-    <PackageValidationBaselineVersion>0.5.1</PackageValidationBaselineVersion>
+    <PackageValidationBaselineVersion>0.7.4</PackageValidationBaselineVersion>
   </PropertyGroup>
 
   <!--
@@ -50,6 +51,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="SheetStream.Tests" />
+    <InternalsVisibleTo Include="SheetStream.NetFx.Tests" />
   </ItemGroup>
 
   <!--
@@ -68,7 +70,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- Design-time analyzer (SS0001-SS0003) shipped inside this package. ReferenceOutputAssembly=false only orders
+    <!-- Design-time analyzer (rules SS0001 to SS0005) shipped inside this package. ReferenceOutputAssembly=false only orders
          the build; PrivateAssets=all keeps it out of the package's dependency list. -->
     <ProjectReference Include="../SheetStream.Analyzers/SheetStream.Analyzers.csproj" ReferenceOutputAssembly="false" PrivateAssets="all" />
     <None Include="../SheetStream.Analyzers/bin/$(Configuration)/netstandard2.0/SheetStream.Analyzers.dll" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />

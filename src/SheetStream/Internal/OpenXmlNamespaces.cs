@@ -12,6 +12,12 @@ namespace SheetStream.Internal
         /// <summary>Relationship-reference namespace used for the <c>r:id</c> attribute.</summary>
         public const string Relationships = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 
+        /// <summary>The main namespace of a workbook saved as "Strict Open XML Spreadsheet".</summary>
+        public const string StrictMain = "http://purl.oclc.org/ooxml/spreadsheetml/main";
+
+        /// <summary><see cref="Relationships"/> in a strict workbook.</summary>
+        public const string StrictRelationships = "http://purl.oclc.org/ooxml/officeDocument/relationships";
+
         /// <summary>Namespace of the <c>.rels</c> part documents.</summary>
         public const string PackageRelationships = "http://schemas.openxmlformats.org/package/2006/relationships";
 

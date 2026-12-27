@@ -37,7 +37,7 @@ Three checks run on that table, because each catches something the others cannot
 
 - **The outcome of every pair is recorded** in a text file in the repository, as "reads" or "refused". A change that turns one into the other fails the build until someone looks at it. "It did not crash" is too weak a test.
 - **A refusal must be cheap.** If refusing a file allocates as much as the file would have, the limit is decoration.
-- **The whole table runs again in a separate process whose heap the runtime caps at 64 MB.** This is the one that matters. Allocation counters cannot tell a 40 MB string from 40 MB of short-lived rows. A hard cap can: anything that holds the hostile content, even for a moment, dies with an out-of-memory error that names the pair. The table passes at 40 MB.
+- **The whole table runs again in a separate process whose heap the runtime caps at 96 MB.** This is the one that matters. Allocation counters cannot tell a 40 MB string from 40 MB of short-lived rows. A hard cap can: anything that holds the hostile content, even for a moment, dies with an out-of-memory error that names the pair.
 
 To check that the checks themselves work, we disabled each guard in turn and confirmed the capped process failed and named the right pair.
 

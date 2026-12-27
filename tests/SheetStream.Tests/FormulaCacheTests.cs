@@ -182,13 +182,7 @@ public class FormulaCacheTests
 
     // ----- End to end ------------------------------------------------------------------------------------------
 
-    private static SpreadsheetDocument OpenValidated(byte[] bytes)
-    {
-        var doc = SpreadsheetDocument.Open(new MemoryStream(bytes), false);
-        var errors = new OpenXmlValidator(FileFormatVersions.Office2016).Validate(doc).ToList();
-        Assert.True(errors.Count == 0, string.Join(Environment.NewLine, errors.Select(e => $"{e.Path?.PartUri} {e.Path?.XPath}: {e.Description}")));
-        return doc;
-    }
+    private static SpreadsheetDocument OpenValidated(byte[] bytes) => PackageCheck.Open(bytes);
 
     private static string SheetXml(byte[] bytes, int sheetNumber = 1)
     {

@@ -151,6 +151,7 @@ public class FailStopTests
         Assert.False(package.IsSaved);
     }
 
+#if NET8_0_OR_GREATER
     /// <summary>
     /// A rich-text run whose font name XML cannot carry fails while it is rendered. Nothing of the cell may be
     /// left in the sheet: the file stays well formed, the cell is simply not there.
@@ -176,4 +177,5 @@ public class FailStopTests
         Assert.Equal("after", rows[^1][0]);
         Assert.DoesNotContain(rows, r => r[0] is string s && s == "bad");
     }
+#endif
 }

@@ -112,13 +112,73 @@ public class GeneratorDriverTests
         Assert.Contains("if (item.Stock.HasValue) row.WriteCell(item.Stock.GetValueOrDefault(), styles[1]); else row.WriteEmpty(styles[1]);", text);
         Assert.Contains("row.WriteCell(item.Price, styles[2]);", text);
         Assert.Contains("row.WriteCell(item.Kind.ToString(), styles[4]);", text);
-        Assert.Contains("case 3: return; // read-only member", text);
+        Assert.Contains("case 3: SetInit3(item, value is null ? default : (global::System.DateTime)value); return;", text);
         Assert.Contains("\"Code\",", text);
         Assert.Contains("\"Unit price\",", text);
         Assert.Contains("\"0.00\",", text);
         Assert.Empty(Errors(output));
         // No warnings either: the generated file must stay clean under TreatWarningsAsErrors.
         Assert.Empty(output.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Warning && d.Location.SourceTree == tree));
+    }
+
+    [Fact]
+    public void KeywordNames_AreEscaped_AndCostNoOtherTypeItsMapper()
+    {
+        var (run, output) = Run("""
+            using SheetStream;
+            namespace Acme.@event.@internal
+            {
+                public partial class @class
+                {
+                    [SheetRow] public partial class @default { public string? @event { get; set; } public int @class { get; init; } public int value { get; set; } public int? @int; }
+                }
+                [SheetRow] public partial class @record { public int A { get; set; } }
+                [SheetRow] public partial class Invoice { public int A { get; set; } }
+                [SheetRow] public partial class INVOICE { public int A { get; set; } }
+            }
+            """);
+        Assert.Empty(run.Diagnostics);
+        Assert.Equal(4, run.GeneratedTrees.Length);
+        Assert.Contains("\"event\",", string.Concat(run.GeneratedTrees)); // The header keeps the plain name.
+        Assert.Empty(Errors(output));
+    }
+
+    [Theory]
+    [InlineData("public partial struct S { public required string A { get; set; } public decimal B { get; set; } }", "public bool CanRead => false;")]
+    [InlineData("public partial class S { public required string A { get; set; } }", "public bool CanRead => false;")]
+    [InlineData("public partial class S { [System.Diagnostics.CodeAnalysis.SetsRequiredMembers] public S() { A = \"\"; } public required string A { get; set; } }", "public bool CanRead => true;")]
+    [InlineData("public partial class S { [System.Obsolete(\"no\", true)] public string? A { get; set; } public int B { get; set; } }", "public bool CanRead => true;")]
+    [InlineData("public partial record struct S(int A, string B);", "public bool CanRead => true;")]
+    [InlineData("public partial record S { public string A { get; init; } = \"\"; public int? B { get; init; } }", "SetInit1(")]
+    public void UnusualDeclarations_Compile(string declaration, string expected)
+    {
+        var (run, output) = Run("using SheetStream; [SheetRow] " + declaration);
+        Assert.Empty(run.Diagnostics);
+        Assert.Contains(expected, Assert.Single(run.GeneratedTrees).ToString());
+        Assert.Empty(Errors(output));
+    }
+
+    [Theory]
+    [InlineData("SSG006", "[SheetRow] public partial class S { public string? SheetMapper { get; set; } }", LanguageVersion.Latest)]
+    [InlineData("SSG007", "[SheetRow] file partial class S { public int A { get; set; } }", LanguageVersion.Latest)]
+    [InlineData("SSG008", "[SheetRow] public partial class S { public int A { get; set; } }", LanguageVersion.CSharp7_3)]
+    public void DeclarationsThatCannotWork_AreExplained(string id, string declaration, LanguageVersion language)
+    {
+        var (run, _) = Run("using SheetStream; " + declaration, language);
+        Assert.Equal(id, Assert.Single(run.Diagnostics).Id);
+        Assert.Empty(run.GeneratedTrees);
+    }
+
+    [Fact]
+    public void AnInitOnlyMemberOfAGenericBase_SaysSoWhenTheSheetHasIt()
+    {
+        var (run, output) = Run("""
+            using SheetStream;
+            public class Base<T> { public T? Id { get; init; } }
+            [SheetRow] public partial class Item : Base<int> { public string? Name { get; set; } }
+            """);
+        Assert.Contains("throw new global::System.NotSupportedException(\"The sheet has a column for Item.Id", Assert.Single(run.GeneratedTrees).ToString());
+        Assert.Empty(Errors(output));
     }
 
     [Fact]

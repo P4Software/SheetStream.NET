@@ -31,11 +31,16 @@ namespace SheetStream.Internal
             }
             var parser = new Parser(formula, values, row, column, sheetName);
             result = parser.Run();
-            if (parser.Failed || double.IsNaN(result) || double.IsInfinity(result))
+            // A sum or difference that all but cancels out, such as 0.1+0.2-0.3, leaves a trace of binary rounding. Excel shows 0
+            // for some of those and the trace for others, so the formula is left to Excel.
+            var trace = result != 0 && Math.Abs(result) < parser.Magnitude * 2E-15;
+            if (parser.Failed || trace || double.IsNaN(result) || double.IsInfinity(result))
             {
                 result = 0;
                 return false;
             }
+            // Excel has no negative zero, and no numbers closer to zero than this.
+            if (Math.Abs(result) < 2.2250738585072014E-308) result = 0;
             return true;
         }
 
@@ -78,6 +83,9 @@ namespace SheetStream.Internal
 
             public bool Failed { get; private set; }
 
+            /// <summary>The largest operand when the last operation was an addition, a subtraction or a total; otherwise 0.</summary>
+            public double Magnitude { get; private set; }
+
             public double Run()
             {
                 SkipSpaces();
@@ -105,6 +113,7 @@ namespace SheetStream.Internal
                     if (op != '+' && op != '-') break;
                     _pos++;
                     var right = ParseTerm();
+                    Magnitude = Math.Max(Math.Abs(left), Math.Abs(right));
                     left = op == '+' ? left + right : left - right;
                 }
                 return left;
@@ -122,6 +131,7 @@ namespace SheetStream.Internal
                     if (op != '*' && op != '/') break;
                     _pos++;
                     var right = ParseFactor();
+                    Magnitude = 0;
                     if (op == '*') left *= right;
                     else if (right == 0) return Fail(); // Excel shows #DIV/0!; an error is not something to cache.
                     else left /= right;
@@ -167,6 +177,7 @@ namespace SheetStream.Internal
                     {
                         _pos++;
                         value /= 100;
+                        Magnitude = 0;
                     }
                     else break;
                 }
@@ -196,8 +207,7 @@ namespace SheetStream.Internal
                     var start = _pos;
                     if (c != '\'' && c != '$')
                     {
-                        var name = ReadIdentifier();
-                        SkipSpaces();
+                        var name = ReadIdentifier(); // No space before the parenthesis: to Excel, SUM (A1) is not a function.
                         if (_pos < _s.Length && _s[_pos] == '(')
                         {
                             _pos++;
@@ -228,7 +238,23 @@ namespace SheetStream.Internal
                     }
                     else _pos = save;
                 }
-                return double.TryParse(_s.Substring(start, _pos - start), NumberStyles.Float, CultureInfo.InvariantCulture, out var v) ? v : Fail();
+                Magnitude = 0;
+                var text = _s.Substring(start, _pos - start);
+                if (SignificantDigits(text) > 15) return Fail(); // Excel drops the digits after the fifteenth.
+                return double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var v) ? v : Fail();
+            }
+
+            private static int SignificantDigits(string number)
+            {
+                int digits = 0, last = 0;
+                foreach (var c in number)
+                {
+                    if (c == 'e' || c == 'E') break;
+                    if (c == '.' || (c == '0' && digits == 0)) continue;
+                    digits++;
+                    if (c != '0') last = digits;
+                }
+                return last;
             }
 
             private string ReadIdentifier()
@@ -255,7 +281,7 @@ namespace SheetStream.Internal
                 }
 
                 // Aggregate state; the function decides which fields matter.
-                double sum = 0, min = double.MaxValue, max = double.MinValue;
+                double sum = 0, min = double.MaxValue, max = double.MinValue, magnitude = 0, inner = 0;
                 var count = 0;
                 var argCount = 0;
                 double arg0 = 0, arg1 = 0;
@@ -274,12 +300,14 @@ namespace SheetStream.Internal
                             var scalar = CellValueForArithmetic(range.FromRow, range.FromColumn);
                             if (argCount == 1) arg0 = scalar; else arg1 = scalar;
                         }
-                        else if (!Aggregate(range, fn, ref sum, ref min, ref max, ref count)) return Fail();
+                        else if (!Aggregate(range, fn, ref sum, ref min, ref max, ref count, ref magnitude)) return Fail();
                     }
                     else
                     {
                         var v = ParseExpression();
                         if (Failed) return 0;
+                        inner = Math.Max(inner, Magnitude);
+                        magnitude = Math.Max(magnitude, Math.Max(Magnitude, Math.Abs(v)));
                         // A literal or expression argument is a number for every function (SUM(1, A1) adds 1).
                         sum += v;
                         count++;
@@ -294,6 +322,7 @@ namespace SheetStream.Internal
                     return Fail();
                 }
                 if (Failed) return 0;
+                Magnitude = fn == Function.Sum || fn == Function.Average ? magnitude : fn == Function.Min || fn == Function.Max || fn == Function.Abs ? inner : 0;
 
                 switch (fn)
                 {
@@ -308,31 +337,17 @@ namespace SheetStream.Internal
                 }
             }
 
-            /// <summary>Folds the cells of a range into the aggregate state. False when a cell is unknown or not yet written.</summary>
-            private bool Aggregate(RangeReference range, Function fn, ref double sum, ref double min, ref double max, ref int count)
+            /// <summary>Adds a range to the aggregate state. False when a cell is unknown, not yet written, or an error the function passes on.</summary>
+            private bool Aggregate(RangeReference range, Function fn, ref double sum, ref double min, ref double max, ref int count, ref double magnitude)
             {
-                if (!IsWritten(range.ToRow, range.ToColumn)) return false;
-                for (var r = range.FromRow; r <= range.ToRow; r++)
-                {
-                    for (var c = range.FromColumn; c <= range.ToColumn; c++)
-                    {
-                        var state = _values.Get(r, c, out var v);
-                        switch (state)
-                        {
-                            case FormulaCellState.Unknown: return false;
-                            case FormulaCellState.Empty: continue;
-                            case FormulaCellState.Text:
-                                if (fn == Function.CountA) count++;
-                                continue;
-                            default:
-                                count++;
-                                sum += v;
-                                if (v < min) min = v;
-                                if (v > max) max = v;
-                                continue;
-                        }
-                    }
-                }
+                if (!IsWritten(range.ToRow, range.ToColumn) || !_values.TryTotal(range, sum, out var totals)) return false;
+                if (totals.Errors > 0 && fn != Function.Count && fn != Function.CountA) return false;
+                count += fn == Function.CountA ? totals.Numbers + totals.Others + totals.Errors : totals.Numbers;
+                if (totals.Numbers == 0) return true;
+                sum = totals.Sum;
+                if (totals.Min < min) min = totals.Min;
+                if (totals.Max > max) max = totals.Max;
+                magnitude = Math.Max(magnitude, Math.Max(Math.Abs(totals.Min), Math.Abs(totals.Max)));
                 return true;
             }
 
@@ -473,8 +488,8 @@ namespace SheetStream.Internal
             /// </remarks>
             private static double Round(double value, double digits)
             {
-                if (digits > 15) return value;   // Nothing left to round within 15 significant digits.
-                if (digits < -28) return 0;      // Rounds everything a decimal can hold away.
+                // Outside what a decimal can scale. Excel does something of its own there, except that zero stays zero.
+                if (digits > 15 || digits < -28) return value == 0 ? 0 : double.NaN;
                 var n = (int)Math.Truncate(digits);
                 if (!decimal.TryParse(value.ToString("G15", CultureInfo.InvariantCulture), NumberStyles.Float, CultureInfo.InvariantCulture, out var d))
                     return double.NaN;

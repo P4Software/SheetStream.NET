@@ -65,9 +65,10 @@ namespace SheetStream.Internal
         /// <summary>
         /// Copies the current node and its whole subtree, rewriting attributes as it goes, and leaves the reader
         /// on the node after it. Elements for which <paramref name="drop"/> returns true are skipped entirely, and the
-        /// text of formulas passes through <paramref name="formula"/>.
+        /// text of formulas passes through <paramref name="formula"/>. The cells of a validation or conditional format that is kept in an
+        /// extension list, where they are text and not an attribute, pass through <paramref name="sqref"/>.
         /// </summary>
-        public static void CopySubtree(XmlReader r, XmlWriter w, AttributeRewriter? rewrite = null, Func<XmlReader, bool>? drop = null, Func<string, string>? formula = null)
+        public static void CopySubtree(XmlReader r, XmlWriter w, AttributeRewriter? rewrite = null, Func<XmlReader, bool>? drop = null, Func<string, string>? formula = null, Func<string, string>? sqref = null)
         {
             if (r.NodeType != XmlNodeType.Element)
             {
@@ -80,6 +81,8 @@ namespace SheetStream.Internal
             // stack of a recursive copy, and a StackOverflowException kills the process with no chance to catch it.
             var rootDepth = r.Depth;
             var inFormula = false;
+            var inRule = false;  // Inside the last rule or sparkline that was opened it is a rule.
+            var inCells = false;
             var open = 0; // Elements started and not yet ended, relative to the subtree root.
             do
             {
@@ -87,7 +90,7 @@ namespace SheetStream.Internal
                 {
                     case XmlNodeType.Element:
                         if (r.Depth - rootDepth > MaxDepth)
-                            throw new System.IO.InvalidDataException($"The template nests XML deeper than {MaxDepth} levels, which no Excel file does. It is damaged or crafted.");
+                            throw new System.IO.InvalidDataException($"The workbook nests XML deeper than {MaxDepth} levels, which no Excel file does. It is damaged or crafted.");
                         if (drop != null && drop(r))
                         {
                             r.Skip(); // Moves past the dropped element.
@@ -102,17 +105,25 @@ namespace SheetStream.Internal
                         }
                         open++;
                         inFormula = formula != null && HoldsFormula(r.LocalName);
+                        if (sqref != null)
+                        {
+                            inCells = inRule && r.LocalName == "sqref";
+                            if (r.LocalName == "dataValidation" || r.LocalName == "conditionalFormatting") inRule = true;
+                            else if (r.LocalName == "sparkline") inRule = false;
+                        }
                         r.Read();
                         continue;
                     case XmlNodeType.EndElement:
                         w.WriteFullEndElement();
                         open--;
                         inFormula = false;
+                        inCells = false;
                         r.Read();
                         if (open == 0) return;
                         continue;
                     default:
                         if (inFormula && r.NodeType == XmlNodeType.Text) XmlTextUtil.WriteText(w, formula!(r.Value));
+                        else if (inCells && r.NodeType == XmlNodeType.Text) XmlTextUtil.WriteText(w, sqref!(r.Value));
                         else CopyNode(r, w);
                         r.Read();
                         continue;
@@ -157,7 +168,7 @@ namespace SheetStream.Internal
         {
             while (r.Read())
                 if (r.NodeType == XmlNodeType.Element) return;
-            throw new System.IO.InvalidDataException("The template part has no root element.");
+            throw new System.IO.InvalidDataException("A part of the workbook has no root element.");
         }
     }
 }

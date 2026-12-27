@@ -44,7 +44,11 @@ namespace SheetStream
     /// </remarks>
     public sealed partial class Worksheet
     {
-        private readonly XmlWriter _part;
+        // Opened when the first thing is written: the archive takes one part at a time, and a sheet kept in memory is written last.
+        private readonly string _partName;
+        private XmlWriter? _partWriter;
+        private XmlWriter _part => _partWriter ??= Workbook.Package.OpenPart(_partName);
+
         private readonly SortedDictionary<int, ColumnSettings> _columns = new SortedDictionary<int, ColumnSettings>();
         private readonly MergeList _merges = new MergeList();
         private readonly RowWriter _row;
@@ -57,6 +61,7 @@ namespace SheetStream
         private bool _sealed;
 
         // Header settings.
+        private SheetVisibility _visibility;
         private int _frozenRows;
         private int _frozenColumns;
         private string? _tabColor;
@@ -67,12 +72,12 @@ namespace SheetStream
 
         private string? _autoFilterRelative;
 
-        internal Worksheet(Workbook workbook, int index, string name, XmlWriter part)
+        internal Worksheet(Workbook workbook, int index, string name, string partName)
         {
             Workbook = workbook;
             Index = index;
             Name = name;
-            _part = part;
+            _partName = partName;
             _row = new RowWriter(this);
             PageSetup = new PageSetup(this);
         }
@@ -93,7 +98,12 @@ namespace SheetStream
         public bool IsSealed => _sealed;
 
         /// <summary>Tab visibility. Can be changed until the package is saved. At least one sheet must stay visible.</summary>
-        public SheetVisibility Visibility { get; set; }
+        /// <exception cref="NotSupportedException">The sheet is edited or fills a template; it keeps the visibility it has.</exception>
+        public SheetVisibility Visibility
+        {
+            get => _visibility;
+            set { EnsureNotTemplate("Visibility"); _visibility = value; }
+        }
 
         /// <summary>Print settings (orientation, margins, header and footer, print titles...).</summary>
         public PageSetup PageSetup { get; }
@@ -172,8 +182,8 @@ namespace SheetStream
         /// </summary>
         public Worksheet FreezePanes(int rows, int columns = 0)
         {
-            if (rows < 0) throw new ArgumentOutOfRangeException(nameof(rows));
-            if (columns < 0) throw new ArgumentOutOfRangeException(nameof(columns));
+            if (rows < 0 || rows >= CellReference.MaxRows) throw new ArgumentOutOfRangeException(nameof(rows), rows, "The number of frozen rows must be between 0 and 1048575: one row has to stay free.");
+            if (columns < 0 || columns >= CellReference.MaxColumns) throw new ArgumentOutOfRangeException(nameof(columns), columns, "The number of frozen columns must be between 0 and 16383: one column has to stay free.");
             EnsureHeaderNotWritten("Frozen panes");
             _frozenRows = rows;
             _frozenColumns = columns;
@@ -191,10 +201,20 @@ namespace SheetStream
             ValidateRow(headerRow, nameof(headerRow));
             if (firstColumn < 1 || lastColumn < firstColumn || lastColumn > CellReference.MaxColumns)
                 throw new ArgumentOutOfRangeException(nameof(lastColumn), "Columns must satisfy 1 <= firstColumn <= lastColumn <= 16384.");
-            EnsureNotSealed();
+            EnsureCanAdd("A filter");
             _autoFilterRelative = CellReference.ToRange(headerRow, firstColumn, headerRow, lastColumn);
             AutoFilterRange = CellReference.ToAbsoluteRange(headerRow, firstColumn, headerRow, lastColumn);
             return this;
+        }
+
+        /// <summary>
+        /// Adds filter drop-downs to the first row of an A1 range such as <c>"A1:D1"</c> or <c>"A1:D500"</c>; see
+        /// <see cref="AutoFilter(int, int, int)"/>.
+        /// </summary>
+        public Worksheet AutoFilter(string range)
+        {
+            var r = RangeReference.Parse(range);
+            return AutoFilter(r.FromRow, r.FromColumn, r.ToColumn);
         }
 
         /// <summary>
@@ -212,7 +232,7 @@ namespace SheetStream
             if (fromColumn < 1 || toColumn > CellReference.MaxColumns || toColumn < fromColumn || toRow < fromRow)
                 throw new ArgumentException("Merge range must be a non-empty rectangle within the sheet.");
             if (fromRow == toRow && fromColumn == toColumn) return this; // A single cell is not a merge.
-            EnsureNotSealed();
+            EnsureCanAdd("A merge");
             var range = new RangeReference(fromRow, fromColumn, toRow, toColumn);
             foreach (var table in _tables)
                 if (table.Range.Overlaps(range))
@@ -233,7 +253,10 @@ namespace SheetStream
             return MergeCells(r.FromRow, r.FromColumn, r.ToRow, r.ToColumn);
         }
 
-        /// <summary>Starts the next row (current row + 1) and returns the writer for its cells.</summary>
+        /// <summary>
+        /// Starts the next row (current row + 1) and returns the writer for its cells. A sheet has one writer, so finish a row
+        /// before starting the next: a writer kept from an earlier call writes into the row that is open now.
+        /// </summary>
         public RowWriter Row() => Row(CurrentRow + 1, null, null);
 
         /// <summary>
@@ -268,6 +291,8 @@ namespace SheetStream
         /// </summary>
         private RowWriter RowCore(int index, RowOptions? options, IReadOnlyList<RawAttribute>? rawAttributes)
         {
+            if (index == CellReference.MaxRows + 1 && CurrentRow == CellReference.MaxRows)
+                throw new InvalidOperationException($"Sheet '{Name}' is full: Excel has 1,048,576 rows per sheet. Continue on another sheet.");
             ValidateRow(index, nameof(index));
             EnsureNotSealed();
 
@@ -280,6 +305,7 @@ namespace SheetStream
             if (index <= CurrentRow)
                 throw new InvalidOperationException($"Row {index} has already been written. SheetStream streams rows forward-only; write rows in ascending order, or use sheet.Cells[row, column] for random access.");
 
+            if (options != null) _row.EnsureUsable(options);
             EnsureBodyStarted();
             _row.End();
             if (_templateSource != null)
@@ -289,11 +315,7 @@ namespace SheetStream
             }
             else if (_firstWrittenRow == 0) _firstWrittenRow = index;
             CurrentRow = index;
-            if (options != null)
-            {
-                if (options.OutlineLevel < 0 || options.OutlineLevel > 7) throw new ArgumentOutOfRangeException(nameof(options), options.OutlineLevel, "Outline level must be between 0 and 7.");
-                if (options.OutlineLevel > _maxRowOutlineLevel) _maxRowOutlineLevel = options.OutlineLevel;
-            }
+            if (options != null && options.OutlineLevel > _maxRowOutlineLevel) _maxRowOutlineLevel = options.OutlineLevel;
             _row.Begin(index, options, rawAttributes);
             return _row;
         }
@@ -362,12 +384,13 @@ namespace SheetStream
         private void EnsureBodyStarted()
         {
             if (_bodyStarted) return;
+            Workbook.Worksheets.BeginWriting(this);
             _bodyStarted = true;
+            CollectColumnStyles();
             if (_autoFit)
             {
                 // The rows are composed straight into the buffer of a temp file's stream; the header comes later.
-                var path = Path.GetTempFileName();
-                _spill = new FileStream(path, FileMode.Create, FileAccess.ReadWrite, FileShare.None, 1 << 16, FileOptions.DeleteOnClose);
+                _spill = TempFile.Create();
                 _spillPart = new PartStream(_spill, new byte[Math.Max(Workbook.Package.Options.BufferSize, 4096)], leaveOpen: true);
                 _row.AttachDirect(_spillPart, null);
             }
@@ -519,7 +542,7 @@ namespace SheetStream
         {
             if (!_columns.TryGetValue(index, out var settings))
             {
-                settings = new ColumnSettings(index, Workbook.Styles);
+                settings = new ColumnSettings(index, this);
                 _columns[index] = settings;
             }
             return settings;
@@ -571,12 +594,16 @@ namespace SheetStream
             if (_hyperlinks.Count > 0)
             {
                 _part.WriteStartElement("hyperlinks");
-                foreach (var h in _hyperlinks)
+                var last = new Dictionary<long, int>(_hyperlinks.Count); // Two links on one cell: the later one counts.
+                for (var i = 0; i < _hyperlinks.Count; i++) last[(long)_hyperlinks[i].Row << 16 | (uint)_hyperlinks[i].Column] = i;
+                for (var i = 0; i < _hyperlinks.Count; i++)
                 {
+                    var h = _hyperlinks[i];
+                    if (last[(long)h.Row << 16 | (uint)h.Column] != i) continue;
                     _part.WriteStartElement("hyperlink");
                     _part.WriteAttributeString("ref", CellReference.ToA1(h.Row, h.Column));
                     if (h.Url != null) _part.WriteAttributeString("id", OpenXmlNamespaces.Relationships, rels.Add(OpenXmlNamespaces.RelHyperlink, h.Url, external: true));
-                    if (h.Location != null) _part.WriteAttributeString("location", h.Location);
+                    if (h.Location != null) _part.WriteAttributeString("location", XmlTextUtil.Sanitize(h.Location));
                     if (h.Tooltip != null) _part.WriteAttributeString("tooltip", XmlTextUtil.Sanitize(h.Tooltip));
                     _part.WriteEndElement();
                 }
@@ -648,17 +675,58 @@ namespace SheetStream
         /// <summary>Throws when a header-level setting is changed after the header was written.</summary>
         internal void EnsureHeaderNotWritten(string what)
         {
-            EnsureNotSealed();
-            if (_templateSource != null)
-                throw new NotSupportedException($"{what} comes from the template for sheet '{Name}'. Change it in the template in Excel.");
+            EnsureCanAdd(what);
             if (_headerWritten || (_bodyStarted && !_autoFit))
                 throw new InvalidOperationException($"{what} must be defined before the first row is written. SheetStream streams the sheet forward-only and the OpenXML schema places this setting before the sheet data. Set it first, or enable AutoFitColumns() / use Cells[...] to defer the header.");
+        }
+
+        /// <summary>Throws when the sheet is written already, or is one of an edited or filled workbook, where only cells can change.</summary>
+        internal void EnsureCanAdd(string what)
+        {
+            EnsureNotSealed();
+            EnsureNotTemplate(what);
+        }
+
+        internal void EnsureNotTemplate(string what)
+        {
+            if (_templateSource != null)
+                throw new NotSupportedException($"{what} cannot be added or changed on sheet '{Name}': only the cells of a sheet that is edited or filled from a template can be written, and the rest stays as it is. Make the change in Excel, in the workbook you open.");
+        }
+
+        /// <summary>Styles of whole columns can only change while no row is written, also when the header is written last (AutoFit).</summary>
+        internal void EnsureNoRows(string what)
+        {
+            EnsureHeaderNotWritten(what);
+            if (_bodyStarted) throw new InvalidOperationException($"{what} must be set before the first row is written: the cells of the rows already written do not have it.");
+        }
+
+        /// <summary>
+        /// The styles set for whole columns, by column, or null when there are none. Taken when the first row starts; from
+        /// then on they cannot change.
+        /// </summary>
+        internal CellStyle?[]? ColumnStyles { get; private set; }
+
+        private void CollectColumnStyles()
+        {
+            foreach (var column in _columns.Values)
+            {
+                if (column.Style == null || column.Style.IsDefault) continue;
+                ColumnStyles ??= new CellStyle?[LastColumnWithSettings() + 1];
+                ColumnStyles[column.Index] = column.Style;
+            }
+        }
+
+        private int LastColumnWithSettings()
+        {
+            var last = 0;
+            foreach (var index in _columns.Keys) last = index; // Sorted.
+            return last;
         }
 
         private void EnsureNotSealed()
         {
             if (_sealed)
-                throw new InvalidOperationException($"Worksheet '{Name}' has been sealed because another sheet was added or the package was saved. Finish writing a sheet before adding the next one.");
+                throw new InvalidOperationException($"Worksheet '{Name}' has been written and can no longer change, because rows of another sheet were started after it, another sheet was added, or the package was saved. Finish a sheet that is written with Row() before the next one. Sheets filled through Cells[...] or opened with Worksheets.Edit stay open until Save.");
         }
 
         private static void ValidateRow(int row, string parameterName)

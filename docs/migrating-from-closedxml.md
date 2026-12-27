@@ -99,6 +99,8 @@ sheet.LoadFromCollection(orders, new LoadOptions { TableName = "Orders" });   //
 ## Reading
 
 ```csharp
+using SheetStream.Reading;
+
 // ClosedXML: the whole workbook is loaded, then walked
 using var wb = new XLWorkbook(stream);
 foreach (var row in wb.Worksheet("Orders").RowsUsed())
@@ -122,7 +124,7 @@ foreach (var row in reader.ReadRows("Orders"))
 
 | ClosedXML | SheetStream.NET |
 |---|---|
-| `new XLWorkbook()` … `wb.SaveAs(stream)` | `new ExcelPackage(stream)` … `package.Save()`, or `ExcelPackage.CreateBytes(wb => …)` for a `byte[]` |
+| `new XLWorkbook()` … `wb.SaveAs(stream)` | `new ExcelPackage(stream, leaveOpen: true)` … `package.Save()` (without `leaveOpen` the stream is closed with the package), or `ExcelPackage.CreateBytes(wb => …)` for a `byte[]` |
 | `wb.SaveAs("file.xlsx")` | `ExcelPackage.Create("file.xlsx")` … `package.Save()` |
 | `wb.Worksheets.Add("Name")` | `package.Workbook.Worksheets.Add("Name")` |
 | `ws.Cell(r, c).Value = v` | `sheet.Row(r).WriteCell(v)` in order, or `sheet.Cells[r, c].Value = v` |
@@ -132,13 +134,13 @@ foreach (var row in reader.ReadRows("Orders"))
 | `cell.Style.Font.FontColor = XLColor.DarkBlue` | `Styles.Create(o => o.Font.Color = "#00008B")` |
 | `cell.Style.Alignment.Horizontal = XLAlignmentHorizontalValues.Center` | `Styles.Create(o => o.HorizontalAlignment = HorizontalAlignment.Center)` |
 | `cell.Style.NumberFormat.Format = "#,##0.00"` | `Styles.Create(o => o.NumberFormat = "#,##0.00")` |
-| `ws.Cell(1, 1).InsertTable(list)` | `sheet.LoadFromCollection(list, new LoadOptions { TableName = "Name" })` |
+| `ws.Cell(1, 1).InsertTable(list)` | `sheet.LoadFromCollection(list, new LoadOptions { TableName = "Name" })`. With `AddTable`, add it before the header row is written |
 | `ws.Cell(1, 1).InsertData(list)` | `sheet.LoadFromCollection(list)` |
 | `ws.Columns().AdjustToContents()` at the end | `sheet.AutoFitColumns()` **before the first row** |
 | `ws.Column(2).Width = 20` | `sheet.Column(2).SetWidth(20)` before the first row |
 | `ws.SheetView.FreezeRows(1)` | `sheet.FreezePanes(rows: 1)` before the first row |
 | `ws.Range("A1:D1").Merge()` | `sheet.MergeCells("A1:D1")`; overlapping merges throw |
-| `ws.RangeUsed().SetAutoFilter()` | `sheet.AutoFilter(1, 1, 4)` |
+| `ws.RangeUsed().SetAutoFilter()` | `sheet.AutoFilter("A1:D1")` |
 | `ws.Cell("A5").DataValidation.List(range)` | `sheet.AddDataValidation("A5").List("Yes", "No")` |
 | `cell.Hyperlink = new XLHyperlink(url, tooltip)` | `row.WriteHyperlink(text, url)` |
 | `ws.Protect("password")` | `sheet.Protect("password")` |

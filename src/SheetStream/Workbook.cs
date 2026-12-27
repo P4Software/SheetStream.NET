@@ -20,8 +20,8 @@ namespace SheetStream
             Styles = new StyleSheet();
             SharedStrings = new SharedStringTable(package.Options.MaxSharedStringChars);
             Worksheets = new WorksheetCollection(this);
-            DefinedNames = new DefinedNameCollection();
-            Properties = new WorkbookProperties();
+            DefinedNames = new DefinedNameCollection(this);
+            Properties = new WorkbookProperties(this);
         }
 
         /// <summary>The package this workbook is written into.</summary>
@@ -69,8 +69,24 @@ namespace SheetStream
             template.ReadFailed = Package.MarkFailed;
             SharedStrings.AttachTemplate(template.SharedStringCount, template.PlainSharedStrings);
             using (var archive = template.OpenArchive())
-            using (var r = template.OpenRequiredXml(archive, template.StylesPart!, held: true))
+            using (var r = template.OpenStyles(archive, held: true))
                 Styles.AttachTemplate(r, template.Budget);
+        }
+
+        /// <summary>
+        /// Names of the worksheets in tab order. For a workbook opened with <c>ExcelPackage.Edit</c> or <c>OpenTemplate</c> these are
+        /// the sheets of the file, opened or not (chart sheets are left out, since they have no cells); otherwise the sheets added so far.
+        /// </summary>
+        /// <example><code>foreach (var name in package.Workbook.SheetNames) package.Workbook.Worksheets.Edit(name);</code></example>
+        public IReadOnlyList<string> SheetNames
+        {
+            get
+            {
+                var names = new List<string>();
+                if (Template != null) foreach (var sheet in Template.Sheets) names.Add(sheet.Name);
+                else foreach (var sheet in Worksheets) names.Add(sheet.Name);
+                return names;
+            }
         }
 
         /// <summary>Workbook protection verifier (hash, salt) and flags, or null when unprotected.</summary>
@@ -82,6 +98,9 @@ namespace SheetStream
         internal int ChartCount { get; set; }
         internal int CommentsCount { get; set; }
         internal int ImageCount { get; set; }
+
+        /// <summary>The media parts written so far by the hash of their content: an image used many times is stored once.</summary>
+        internal Dictionary<string, string> MediaParts { get; } = new Dictionary<string, string>(StringComparer.Ordinal);
         internal int PivotTableCount { get; set; }
 
         /// <summary>
@@ -97,19 +116,34 @@ namespace SheetStream
         /// </summary>
         public void Protect(string? password = null, bool lockStructure = true, bool lockWindows = false)
         {
+            EnsureNotTemplate("Workbook protection");
             string? hash = null, salt = null;
             if (!string.IsNullOrEmpty(password)) (hash, salt) = PasswordHasher.Hash(password!);
             Protection = (hash, salt, lockStructure, lockWindows);
         }
 
-        /// <summary>Reserves a table name, enforcing Excel's workbook-wide uniqueness (case-insensitive).</summary>
-        internal void ReserveTableName(string name)
+        /// <summary>Checks a new table's name, enforcing Excel's workbook-wide uniqueness (case-insensitive).</summary>
+        internal void EnsureTableNameFree(string name)
         {
-            ExcelTable.ValidateName(name);
-            if (!_tableNames.Add(name)) throw new ArgumentException($"A table named '{name}' already exists in this workbook.", nameof(name));
+            ExcelTable.ValidateName(name, "Table name");
+            // Excel opens a workbook in which this is a defined name, but not one in which it is a table.
+            if (string.Equals(name, "_xlnm", StringComparison.OrdinalIgnoreCase)) throw new ArgumentException($"Table name '{name}' is reserved by Excel.", nameof(name));
+            if (_tableNames.Contains(name)) throw new ArgumentException($"A table named '{name}' already exists in this workbook.", nameof(name));
             foreach (var dn in DefinedNames)
                 if (string.Equals(dn.Name, name, StringComparison.OrdinalIgnoreCase))
                     throw new ArgumentException($"'{name}' is already used as a defined name.", nameof(name));
+        }
+
+        /// <summary>Takes a name that <see cref="EnsureTableNameFree"/> accepted.</summary>
+        internal void ReserveTableName(string name) => _tableNames.Add(name);
+
+        internal bool HasTable(string name) => _tableNames.Contains(name);
+
+        /// <summary>Throws when the workbook is a filled template or an edited file, which keeps what is not a cell as it is.</summary>
+        internal void EnsureNotTemplate(string what)
+        {
+            if (Template != null)
+                throw new NotSupportedException($"{what} cannot be set here: a workbook that is edited or filled from a template keeps those it has. Change them in Excel, in the workbook you open.");
         }
 
         /// <summary>Reserves a pivot table name; Excel numbers them workbook-wide, so duplicates are refused (case-insensitive).</summary>

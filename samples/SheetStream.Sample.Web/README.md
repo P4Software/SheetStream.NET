@@ -7,13 +7,15 @@ A small ASP.NET Core minimal API that returns Excel downloads with [SheetStream]
 
 | Endpoint | Pattern |
 |---|---|
-| `GET /orders.xlsx?rows=N` | A large export (50,000 rows by default, any N up to Excel's limit) streamed from a simulated async database through `LoadFromAsyncEnumerable` into a styled table: bold header, number and date formats via `[SheetColumn]`, filter buttons, frozen header row, column widths, and a live `SUM` formula under the table. Memory stays flat whatever N is. |
+| `GET /orders.xlsx?rows=N` | A large export (50,000 rows by default, any N up to 1,048,573, which with the header and the totals fills an Excel sheet) streamed from a simulated async database through `LoadFromAsyncEnumerable` into a styled table: bold header, number and date formats via `[SheetColumn]`, filter buttons, frozen header row, column widths, and a live `SUM` formula under the table. Memory stays flat whatever N is. |
 | `GET /report.xlsx` | A small summary written with random-access `Cells[...]` (title, header row, totals with formulas) plus a column chart and a line chart that read those cells. |
 | `GET /` | `wwwroot/index.html`: a page with the two download buttons and a row-count input. |
 
 Everything is in [`Program.cs`](Program.cs); the lines worth copying are marked `COPY THIS`.
 
 ## How to run
+
+Needs the .NET 8 SDK or later and the ASP.NET Core 8 runtime, which is part of the .NET 8 SDK.
 
 Double-click `run.cmd`. It builds the project, starts the server at `http://localhost:5178` and opens the
 browser. If something goes wrong, the window stays open with the message.

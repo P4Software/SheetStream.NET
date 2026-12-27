@@ -55,11 +55,28 @@ namespace SheetStream.Internal
         /// <summary>Sheets in tab order: name, part path, zero-based position.</summary>
         public List<(string Name, string Part)> Sheets { get; } = new List<(string, string)>();
 
+        /// <summary>Names of the tabs that are not worksheets (chart sheets, dialog and macro sheets): they have no cells to open.</summary>
+        public List<string> OtherSheets { get; } = new List<string>();
+
         /// <summary>Shared strings part, or null when the template has none.</summary>
         public string? SharedStringsPart { get; private set; }
 
-        /// <summary>Styles part. Every Excel-saved workbook has one.</summary>
-        public string? StylesPart { get; private set; }
+        /// <summary>Styles part. Every Excel-saved workbook has one; for a file without, the name of the one the copy gets.</summary>
+        public string StylesPart { get; private set; } = "";
+
+        /// <summary>True when the file has no styles part, which Excel accepts: the copy gets a plain one.</summary>
+        public bool StylesMissing { get; private set; }
+
+        private const string PlainStyles = "<styleSheet xmlns=\"" + OpenXmlNamespaces.Main + "\"><fonts count=\"1\"><font><sz val=\"11\"/><name val=\"Calibri\"/><family val=\"2\"/></font></fonts>"
+            + "<fills count=\"2\"><fill><patternFill patternType=\"none\"/></fill><fill><patternFill patternType=\"gray125\"/></fill></fills>"
+            + "<borders count=\"1\"><border><left/><right/><top/><bottom/><diagonal/></border></borders>"
+            + "<cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs>"
+            + "<cellXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\"/></cellXfs>"
+            + "<cellStyles count=\"1\"><cellStyle name=\"Normal\" xfId=\"0\" builtinId=\"0\"/></cellStyles></styleSheet>";
+
+        /// <summary>Opens the styles part, or the plain one a file without styles gets.</summary>
+        public XmlReader OpenStyles(ZipArchive archive, bool held = false)
+            => StylesMissing ? XmlReader.Create(new StringReader(PlainStyles), XmlCopy.ReaderSettings()) : OpenRequiredXml(archive, StylesPart, held);
 
         /// <summary>True when the workbook holds macros (a VBA project or an old-style macro sheet), which only macro-enabled file types may.</summary>
         public bool HasMacros { get; private set; }
@@ -148,7 +165,7 @@ namespace SheetStream.Internal
             }
             catch (InvalidDataException ex)
             {
-                throw new InvalidDataException("The template is not an .xlsx workbook (it is not a valid zip package). Save it from Excel as .xlsx first.", ex);
+                throw new InvalidDataException(ZipDirectory.WhyNotAWorkbook(new MemoryStream(_bytes, writable: false)), ex);
             }
         }
 
@@ -167,7 +184,7 @@ namespace SheetStream.Internal
         /// </param>
         public XmlReader? OpenXml(ZipArchive archive, string part, bool held = false)
         {
-            var entry = archive.GetEntry(part);
+            var entry = ZipDirectory.Find(archive, part);
             if (entry == null) return null;
             var text = new GuardedPartReader(entry.Open(), part, held ? Limits.MaxLoadedPartBytes : Limits.MaxStreamedPartBytes, held, Limits.MaxTokenChars, Limits.MaxTagChars);
             return new DepthGuardedXmlReader(XmlReader.Create(text, XmlCopy.ReaderSettings()), () => ReadFailed?.Invoke());
@@ -177,12 +194,12 @@ namespace SheetStream.Internal
         // archive's directory each time.
         private HashSet<string>? _partNames;
 
-        /// <summary>True when the package contains a part with exactly this name.</summary>
+        /// <summary>True when the package contains a part with this name, whatever its case.</summary>
         public bool HasPart(string part)
         {
             if (_partNames == null)
             {
-                var names = new HashSet<string>(StringComparer.Ordinal);
+                var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 using (var archive = OpenArchive())
                     foreach (var entry in archive.Entries) names.Add(entry.FullName);
                 _partNames = names;
@@ -223,7 +240,7 @@ namespace SheetStream.Internal
         /// </summary>
         public XmlReader OpenRequiredXml(ZipArchive archive, string part, bool held = false)
             => OpenXml(archive, part, held)
-               ?? throw new InvalidDataException($"The workbook refers to a part '{part}' that is not in the file. The file is damaged.");
+               ?? throw new InvalidDataException($"The workbook refers to a part '{Reading.ReadContext.Describe(part)}' that is not in the file. The file is damaged.");
 
         /// <summary>
         /// Relationships of a part: id, type and target resolved to a package path. With <paramref name="kind"/> (the end
@@ -264,15 +281,20 @@ namespace SheetStream.Internal
         {
             using (var archive = OpenArchive())
             {
+                ZipDirectory.Check(archive, _bytes.Length);
                 foreach (var rel in ReadRelationships(archive, ""))
                     if (rel.Type.EndsWith("/officeDocument", StringComparison.Ordinal)) WorkbookPart = rel.Target;
+                if (WorkbookPart.EndsWith(".bin", StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException(ZipDirectory.BinaryWorkbook);
                 // ReadRelationships("") looks for "_rels/.rels", which is exactly the package root relationships.
                 WorkbookFolder = WorkbookPart.Contains("/") ? WorkbookPart.Substring(0, WorkbookPart.LastIndexOf('/') + 1) : "";
 
                 var targets = new Dictionary<string, string>(StringComparer.Ordinal);
+                var otherSheets = new HashSet<string>(StringComparer.Ordinal);
                 foreach (var rel in ReadRelationships(archive, WorkbookPart))
                 {
                     targets[rel.Id] = rel.Target;
+                    if (rel.Type.EndsWith("/chartsheet", StringComparison.Ordinal) || rel.Type.EndsWith("/dialogsheet", StringComparison.Ordinal)
+                        || rel.Type.EndsWith("acrosheet", StringComparison.OrdinalIgnoreCase)) otherSheets.Add(rel.Id);
                     if (rel.Type.EndsWith("/sharedStrings", StringComparison.Ordinal)) SharedStringsPart = rel.Target;
                     else if (rel.Type.EndsWith("/styles", StringComparison.Ordinal)) StylesPart = rel.Target;
                     else if (rel.Type.EndsWith("/calcChain", StringComparison.Ordinal)) CalcChainPart = rel.Target;
@@ -281,7 +303,7 @@ namespace SheetStream.Internal
 
                 var sheetNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 var sheetParts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                using (var r = OpenXml(archive, WorkbookPart, held: true) ?? throw new InvalidDataException("The template has no workbook part."))
+                using (var r = OpenXml(archive, WorkbookPart, held: true) ?? throw new InvalidDataException("The file has no workbook part, so it is not an .xlsx workbook."))
                 {
                     while (r.Read())
                     {
@@ -297,6 +319,8 @@ namespace SheetStream.Internal
                             }
                             continue;
                         }
+                        if (r.Depth == 0 && r.NamespaceURI == OpenXmlNamespaces.StrictMain)
+                            throw new InvalidDataException("The workbook is saved as \"Strict Open XML Spreadsheet\", which can be read but not edited or filled. Open it in Excel and save it as \"Excel Workbook\".");
                         if (r.LocalName != "sheet" || r.NamespaceURI != OpenXmlNamespaces.Main) continue;
                         var rid = r.GetAttribute("id", OpenXmlNamespaces.Relationships) ?? "";
                         if (targets.TryGetValue(rid, out var part))
@@ -306,15 +330,25 @@ namespace SheetStream.Internal
                             // Excel allows neither; here two sheets with one name could not be told apart, and
                             // two sheets sharing a part would be written to the output twice.
                             if (!sheetNames.Add(name))
-                                throw new InvalidDataException($"The workbook has more than one sheet named '{name}'. The file is damaged.");
+                                throw new InvalidDataException($"The workbook has more than one sheet named '{Reading.ReadContext.Describe(name)}'. The file is damaged.");
                             if (!sheetParts.Add(part))
-                                throw new InvalidDataException($"Two sheets of the workbook point at the same part '{part}'. The file is damaged.");
-                            Sheets.Add((name, part));
+                                throw new InvalidDataException($"Two sheets of the workbook point at the same part '{Reading.ReadContext.Describe(part)}'. The file is damaged.");
+                            if (otherSheets.Contains(rid)) OtherSheets.Add(name);
+                            else Sheets.Add((name, part));
                         }
                     }
                 }
 
-                if (StylesPart == null) throw new InvalidDataException("The template has no styles part. Open it in Excel and save it again.");
+                // Each of these is rewritten when the workbook is saved, so one part in two roles would be written twice.
+                if (StylesPart.Length == 0)
+                {
+                    StylesMissing = true;
+                    StylesPart = WorkbookFolder + "styles.xml";
+                    for (var i = 1; HasPart(StylesPart); i++) StylesPart = WorkbookFolder + "styles" + i.ToString(CultureInfo.InvariantCulture) + ".xml";
+                }
+                foreach (var part in new[] { WorkbookPart, StylesPart, SharedStringsPart, CalcChainPart })
+                    if (part != null && !sheetParts.Add(part))
+                        throw new InvalidDataException($"The workbook uses the part '{Reading.ReadContext.Describe(part)}' for two purposes. The file is damaged.");
                 if (SharedStringsPart != null) ParseSharedStrings(archive);
             }
         }
@@ -349,6 +383,7 @@ namespace SheetStream.Internal
                             tCount++;
                             if (r.IsEmptyElement) { text = ""; r.Read(); }
                             else text = Reading.ExcelReader.ReadElementText(r, state); // Leaves the reader after </t>.
+                            if (state.PastCellLimit) state.CheckCell(Reading.ExcelReader.Decode(text).Length);
                         }
                         if (tCount == 1 && !other && text != null && !PlainSharedStrings.ContainsKey(text))
                         {

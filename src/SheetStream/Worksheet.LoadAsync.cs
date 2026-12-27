@@ -28,13 +28,7 @@ namespace SheetStream
         {
             if (items == null) throw new ArgumentNullException(nameof(items));
             if (SheetMappers.TryGet<T>(out var mapper)) return LoadFromAsyncEnumerable(items, mapper, options, cancellationToken);
-            var members = MemberMap.For(typeof(T));
-            var headers = members.Select(m => m.Header).ToArray();
-            var memberStyles = NumberFormatStyles(members.Length, i => members[i].NumberFormat);
-            return LoadFromAsyncEnumerableCore(items, headers, memberStyles, options ?? new LoadOptions(), cancellationToken, (item, row, styles) =>
-            {
-                for (var i = 0; i < styles.Length; i++) row.WriteCell(members[i].Getter(item!), styles[i]);
-            });
+            return LoadFromAsyncEnumerableCore(items, HasFixedColumns(typeof(T)), ShapeOf<T>, options ?? new LoadOptions(), cancellationToken);
         }
 
         /// <summary>
@@ -47,10 +41,11 @@ namespace SheetStream
             if (mapper == null) throw new ArgumentNullException(nameof(mapper));
             var headers = CopyHeaders(mapper);
             var memberStyles = NumberFormatStyles(headers.Length, i => mapper.NumberFormats[i]);
-            return LoadFromAsyncEnumerableCore(items, headers, memberStyles, options ?? new LoadOptions(), cancellationToken, mapper.WriteRow);
+            var shape = new ItemShape<T>(headers, memberStyles, mapper.WriteRow);
+            return LoadFromAsyncEnumerableCore(items, true, _ => shape, options ?? new LoadOptions(), cancellationToken);
         }
 
-        private async Task<LoadResult> LoadFromAsyncEnumerableCore<T>(IAsyncEnumerable<T> items, string[] headers, CellStyle?[] memberStyles, LoadOptions options, CancellationToken cancellationToken, Action<T, RowWriter, CellStyle?[]> writeItem)
+        private async Task<LoadResult> LoadFromAsyncEnumerableCore<T>(IAsyncEnumerable<T> items, bool fixedColumns, Func<T?, ItemShape<T>> shapeOf, LoadOptions options, CancellationToken cancellationToken)
         {
             // Pull the items asynchronously into a small hand-off: LoadCore is synchronous by design (XmlWriter
             // into a zip entry), so each await happens between rows, never in the middle of one.
@@ -58,9 +53,13 @@ namespace SheetStream
             try
             {
                 var hasCurrent = await enumerator.MoveNextAsync().ConfigureAwait(false);
+                if (!hasCurrent && !fixedColumns) return EmptyLoad(options);
+                var shape = shapeOf(hasCurrent ? enumerator.Current : default);
+                var headers = shape.Headers;
+                CheckLoad(headers, options);
                 var first = true;
                 var rowsBuffered = new List<T>(256);
-                var firstRow = CurrentRow + 1;
+                var firstRow = options.StartRow ?? CurrentRow + 1;
                 var dataRows = 0;
 
                 // Write the header (and the first batch) through LoadCore, then continue batch by batch.
@@ -76,14 +75,14 @@ namespace SheetStream
 
                     var batchOptions = first ? WithoutTable(options) : WithoutHeaderOrTable(options);
                     var index = -1;
-                    var batch = LoadCore(headers, memberStyles, batchOptions,
+                    var batch = LoadCore(headers, shape.Styles, batchOptions,
                         () => ++index < rowsBuffered.Count,
                         (row, styles) =>
                         {
                             // A null item keeps its row with every column empty, like the synchronous path.
                             var item = rowsBuffered[index];
                             if (item == null) WriteEmptyRow(row, styles);
-                            else writeItem(item, row, styles);
+                            else shape.WriteRow(item, row, styles);
                         });
                     dataRows += batch.DataRows;
                     first = false;
@@ -93,16 +92,18 @@ namespace SheetStream
                 // Table and AutoFilter apply to the whole load, so add them once at the end.
                 var lastColumn = options.StartColumn + headers.Length - 1;
                 var lastRow = Math.Max(firstRow, CurrentRow);
+                ExcelTable? table = null;
                 if (options.TableName != null)
                 {
                     if (dataRows == 0) { Row().Skip(options.StartColumn - 1).WriteEmpty(); lastRow = CurrentRow; }
-                    AddTable(options.TableName, firstRow, options.StartColumn, lastRow, lastColumn, headers).StyleName = options.TableStyle;
+                    table = AddTable(options.TableName, firstRow, options.StartColumn, lastRow, lastColumn, headers);
+                    table.StyleName = options.TableStyle;
                 }
                 else if (options.AutoFilter && options.PrintHeaders && headers.Length > 0)
                 {
                     AutoFilter(firstRow, options.StartColumn, lastColumn);
                 }
-                return new LoadResult(firstRow, lastRow, options.StartColumn, lastColumn, dataRows);
+                return new LoadResult(firstRow, lastRow, options.StartColumn, lastColumn, dataRows, (string[])headers.Clone(), table);
             }
             finally
             {
@@ -113,7 +114,7 @@ namespace SheetStream
         /// <summary>Copy of the options for the first batch: header as requested, table deferred to the end.</summary>
         private static LoadOptions WithoutTable(LoadOptions o)
         {
-            var copy = new LoadOptions { PrintHeaders = o.PrintHeaders, HeaderStyle = o.HeaderStyle, StartColumn = o.StartColumn };
+            var copy = new LoadOptions { PrintHeaders = o.PrintHeaders, HeaderStyle = o.HeaderStyle, StartColumn = o.StartColumn, StartRow = o.StartRow };
             foreach (var pair in o.ColumnStyles) copy.ColumnStyles[pair.Key] = pair.Value;
             return copy;
         }
@@ -123,6 +124,7 @@ namespace SheetStream
         {
             var copy = WithoutTable(o);
             copy.PrintHeaders = false;
+            copy.StartRow = null;
             return copy;
         }
     }

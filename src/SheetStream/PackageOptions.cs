@@ -82,6 +82,13 @@ namespace SheetStream
         /// </summary>
         public int MaxEditableCells { get; set; } = 200_000;
 
+        /// <summary>
+        /// When <c>true</c>, a workbook edited in place replaces the file even if it was changed after it was opened. The default
+        /// (<c>false</c>) makes <see cref="ExcelPackage.Save"/> throw an <see cref="System.IO.IOException"/> instead, so the other
+        /// change is not lost without a word. The file's size and time of last change tell.
+        /// </summary>
+        public bool OverwriteChangedFile { get; set; }
+
         private Reading.ReaderOptions _sourceLimits = new Reading.ReaderOptions();
 
         /// <summary>

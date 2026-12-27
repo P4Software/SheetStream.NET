@@ -35,6 +35,8 @@ Old binary `.xls` files are not supported; opening one fails with a message that
 | Error such as `#N/A` | `ExcelErrorValue` |
 | Formula | Its cached result, typed as above; `null` when the file carries none |
 
+Files saved as "Strict Open XML Spreadsheet" are read too. A file that is something else (protected by a password, `.xls`, `.xlsb`, a Word document) is refused with an `InvalidDataException` that says what it is.
+
 `row[2]` returns the raw value, or `null` beyond the last cell. `GetString`, `GetDouble` and `GetDateTime` convert for you and throw a `FormatException` that names the row and column when the value cannot be converted.
 
 ## Rows into objects, or a DataTable
@@ -44,9 +46,31 @@ List<Product> products = reader.Read<Product>("Products").ToList();
 DataTable table = reader.ReadDataTable("Products");                 // first row is the header
 ```
 
-`Read<T>` treats the first row as the header and matches each header, ignoring case, to a writable property or field by `[SheetColumn]` name, `[DisplayName]` or member name. Columns that match nothing are ignored, blank rows are skipped, and a value that cannot be converted throws a `FormatException` naming the row, the column and the header. For trimmed or Native AOT applications pass a generated mapper, `reader.Read("Products", Product.SheetMapper)`; see [Trimming, Native AOT and the source generator](aot-and-source-generator.md).
+`Read<T>` treats the first row that holds a value as the header and matches each header, ignoring case, to a writable property or field by `[SheetColumn]` name, `[DisplayName]` or member name. Columns that match nothing are ignored and blank rows are skipped. Of two columns with the same header the first is read. For trimmed or Native AOT applications pass a generated mapper, `reader.Read("Products", Product.SheetMapper)`; see [Trimming, Native AOT and the source generator](aot-and-source-generator.md).
 
-`ReadDataTable` names columns from the header row (a blank header gets its column letter, a duplicate gets a numeric suffix) and types every column as `object` so mixed columns survive. Pass `firstRowIsHeader: false` to get columns named A, B, C. A table holds the whole sheet, so its size is limited by `ReaderOptions.MaxLoadedPartBytes` (256 MB by default, which is about 400,000 rows of ten numeric columns); for a sheet larger than that, read the rows or raise the limit.
+An import must not change values in silence, so these throw a `FormatException` that names the row, the column and the header:
+
+- a value that cannot be converted;
+- a number with decimals for an integer member: 3.5 does not become 4;
+- a number that is no value of an enum without `[Flags]`;
+- text that is no number in the chosen culture (see below): `1,5` does not become 15.
+
+A sheet in which no header matches any member throws as well, and the message lists the headers it found. Usually there is a title above the header, or the headers are in another language: name them with `[SheetColumn("Precio")]`.
+
+Dates and times go into `DateTime`, `DateTimeOffset`, `TimeSpan` and, on .NET 8 and later, `DateOnly` and `TimeOnly` members. A cell holds no time zone, so a `DateTimeOffset` gets offset zero whatever the machine; add the one you know.
+
+### Numbers and dates typed as text
+
+Excel stores a number as a number, however it is shown, and those need nothing. Text that looks like a number or a date is read as `1,234.50` and `2026-12-31` unless you say where it was typed:
+
+```csharp
+using System.Globalization;
+
+var options = new ReaderOptions { Culture = CultureInfo.GetCultureInfo("es-ES") };   // 1.234,50 and 31/12/2026
+using var reader = ExcelReader.Open("import.xlsx", options);
+```
+
+`ReadDataTable` names columns from the header row (a blank header gets its column letter, a duplicate gets a numeric suffix), leaves out rows without a value and types every column as `object` so mixed columns survive. Pass `firstRowIsHeader: false` to get columns named A, B, C. A table holds the whole sheet, so its size is limited by `ReaderOptions.MaxLoadedPartBytes` (256 MB by default, which is about 400,000 rows of ten numeric columns); for a sheet larger than that, read the rows or raise the limit.
 
 ## Merged cells and hyperlinks
 
@@ -58,6 +82,10 @@ foreach (var link in reader.ReadHyperlinks("Report"))
 ```
 
 Both skip the rows without parsing them, so they are quick even on a very large sheet.
+
+## One reader, one thread
+
+A reader reads one row at a time from one file. To read sheets in parallel open a reader for each thread; two threads in one reader throw an `InvalidOperationException`. Rows are read while you enumerate them, so finish the loop, or call `ToList()`, before the reader is disposed.
 
 ## Async (.NET 8 and later)
 
@@ -91,7 +119,9 @@ Some limits are fixed, because no real workbook comes near them:
 - A single tag (an element with all its attributes) longer than `MaxCellTextLength` characters, or 65,536 if that is larger.
 - More than 16,384 different element and attribute names in one part. A real part uses a few hundred.
 - More than 16,384 cells in a row, Excel's last column.
-- A row number outside 1 to 1,048,576 in a sheet that is edited or filled.
+- A row number outside 1 to 1,048,576.
+- More than 100,000 files in the zip archive, or two with one name.
+- Two sheets with one name, or stored in one part.
 
 With the defaults, the most a hostile workbook can make the library hold is about `MaxLoadedPartBytes`, plus one row and the XML parser's buffers. In our tests, files built to exhaust memory, each about 100 MB unpacked, peaked at 65 MB of process memory or less through every way of opening them; the exception is a workbook whose shared strings are genuinely that large, which uses what the limit allows.
 
@@ -119,5 +149,5 @@ This is tested, not assumed. Every release runs about sixty kinds of hostile fil
 
 - **The file as uploaded.** The limits bound what unpacking can add. The packed file itself is your web framework's to cap, with its request size limit. `OpenTemplate` and `Edit` keep the packed file in memory while the package is open; `ExcelReader` reads a seekable stream in place and copies one that cannot seek (see above).
 - **What you choose to collect.** `reader.ReadRows(...).ToList()` and `Read<T>(...).ToList()` hold every row, however carefully each one was read. Process rows as they come when the file is not yours. `ReadDataTable` is the exception: the table it builds is counted against `MaxLoadedPartBytes` and a sheet that would take more is refused.
-- **The work of streaming.** A sheet within `MaxStreamedPartBytes` is read for as long as it is. A row with one cell in the last column still yields sixteen thousand values, so a sheet of such rows costs far more time than its size on disk suggests. Lower `MaxStreamedPartBytes`, or pass a cancellation token to `ReadRowsAsync`, to bound the time one file may take.
+- **The work of streaming.** A sheet within `MaxStreamedPartBytes` is read for as long as it is. Lower `MaxStreamedPartBytes`, or pass a cancellation token to `ReadRowsAsync`, to bound the time one file may take.
 - **Text encodings.** Parts are read as UTF-8 or UTF-16, which is what the file format requires, or in the encoding their XML declaration names when the runtime provides it. A part in an encoding the runtime does not have is refused.

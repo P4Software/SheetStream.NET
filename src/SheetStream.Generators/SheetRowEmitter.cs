@@ -7,7 +7,7 @@ namespace SheetStream.Generators
     /// <summary>Writes the C# for one <see cref="SheetRowModel"/>. Pure string building; no symbols are touched here.</summary>
     internal static class SheetRowEmitter
     {
-        private const string MapperClassName = "SheetStreamGeneratedMapper";
+        internal const string MapperClassName = "SheetStreamGeneratedMapper";
 
         public static string Emit(SheetRowModel model, bool moduleInitializer)
         {
@@ -61,6 +61,8 @@ namespace SheetStream.Generators
             w.Line("public static void RegisterSheetMapper() => global::SheetStream.SheetMappers.Register<" + t + ">(SheetMapper);");
             w.Line();
 
+            // Code inside an obsolete type may use members that are obsolete as an error; reflection does not mind them either.
+            if (model.HasObsoleteErrors) w.Line("[global::System.Obsolete]");
             w.Line("private sealed class " + MapperClassName + " : " + mapperType);
             w.Open();
 
@@ -107,21 +109,22 @@ namespace SheetStream.Generators
 
             // FindColumn: same precedence as the reflection reader's name dictionary. Explicit [SheetColumn]
             // names overwrite anything (so the last one declared wins); [DisplayName] and member names are only
-            // added when the key is still free (so the first one declared wins). Only settable columns take part.
+            // added when the key is still free (so the first one declared wins). Only settable columns take part, and init-only
+            // ones that cannot be set here: reading must say so instead of leaving the member empty.
             w.Line("public int FindColumn(string header)");
             w.Open();
             w.Line("if (header == null) return -1;");
             for (var i = model.Columns.Count - 1; i >= 0; i--)
             {
                 var c = model.Columns[i];
-                if (c.CanSet && c.ExplicitName != null) w.Line("if (" + Matches(c.ExplicitName) + ") return " + i + ";");
+                if (Takes(c) && c.ExplicitName != null) w.Line("if (" + Matches(c.ExplicitName) + ") " + Found(model, i));
             }
             for (var i = 0; i < model.Columns.Count; i++)
             {
                 var c = model.Columns[i];
-                if (!c.CanSet) continue;
-                if (c.DisplayName != null) w.Line("if (" + Matches(c.DisplayName) + ") return " + i + ";");
-                w.Line("if (" + Matches(c.MemberName) + ") return " + i + ";");
+                if (!Takes(c)) continue;
+                if (c.DisplayName != null) w.Line("if (" + Matches(c.DisplayName) + ") " + Found(model, i));
+                w.Line("if (" + Matches(c.MemberName) + ") " + Found(model, i));
             }
             w.Line("return -1;");
             w.Close();
@@ -130,7 +133,7 @@ namespace SheetStream.Generators
             // WriteRow: typed WriteCell per member, so no value is boxed on the hot path.
             w.Line("public void WriteRow(" + t + " item, global::SheetStream.RowWriter row, global::SheetStream.Styles.CellStyle?[] styles)");
             w.Open();
-            for (var i = 0; i < model.Columns.Count; i++) w.Line(WriteCell(model.Columns[i], "item." + model.Columns[i].MemberName, "styles[" + i + "]"));
+            for (var i = 0; i < model.Columns.Count; i++) w.Line(WriteCell(model.Columns[i], "item." + SheetRowModelBuilder.Identifier(model.Columns[i].MemberName), "styles[" + i + "]"));
             w.Close();
             w.Line();
 
@@ -139,7 +142,7 @@ namespace SheetStream.Generators
             w.Open();
             w.Line("switch (column)");
             w.Open();
-            for (var i = 0; i < model.Columns.Count; i++) w.Line("case " + i + ": return item." + model.Columns[i].MemberName + ";");
+            for (var i = 0; i < model.Columns.Count; i++) w.Line("case " + i + ": return item." + SheetRowModelBuilder.Identifier(model.Columns[i].MemberName) + ";");
             w.Line("default: throw new global::System.ArgumentOutOfRangeException(nameof(column));");
             w.Close();
             w.Close();
@@ -149,7 +152,7 @@ namespace SheetStream.Generators
             w.Line("public " + t + " Create()");
             w.Open();
             if (model.CanCreate) w.Line("return new " + t + "();");
-            else w.Line("throw new global::System.NotSupportedException(\"" + model.TypeName + " has no parameterless constructor, so its SheetMapper can only write rows.\");");
+            else w.Line("throw new global::System.NotSupportedException(\"" + model.TypeName + " cannot be created by its SheetMapper: it has no parameterless constructor, is abstract or has required members. The mapper can only write rows.\");");
             w.Close();
             w.Line();
 
@@ -167,13 +170,35 @@ namespace SheetStream.Generators
                 if (c.IsValueType && !c.IsNullableValueType) cast = "value is null ? default : (" + c.TypeForCast + ")value";
                 else if (c.IsNonNullableReference) cast = "(" + c.TypeForCast + ")value!";
                 else cast = "(" + c.TypeForCast + ")value";
-                w.Line("case " + i + ": item." + c.MemberName + " = " + cast + "; return;");
+                if (c.InitDeclaringType != null) w.Line("case " + i + ": SetInit" + i + "(" + (model.IsValueType ? "ref " : "") + "item, " + cast + "); return;");
+                else w.Line("case " + i + ": item." + SheetRowModelBuilder.Identifier(c.MemberName) + " = " + cast + "; return;");
             }
             w.Line("default: throw new global::System.ArgumentOutOfRangeException(nameof(column));");
             w.Close();
             w.Close();
 
+            // C# only allows an init accessor inside an object initializer; the runtime makes no difference.
+            for (var i = 0; i < model.Columns.Count; i++)
+            {
+                var c = model.Columns[i];
+                if (c.InitDeclaringType == null) continue;
+                w.Line();
+                w.Line("[global::System.Runtime.CompilerServices.UnsafeAccessor(global::System.Runtime.CompilerServices.UnsafeAccessorKind.Method, Name = " + Literal("set_" + c.MemberName) + ")]");
+                w.Line("private static extern void SetInit" + i + "(" + (model.IsValueType ? "ref " : "") + c.InitDeclaringType + " item, " + c.TypeForCast + " value);");
+            }
+
             w.Close(); // mapper class
+        }
+
+        private static bool Takes(ColumnModel c) => c.CanSet || c.IsInitOnly;
+
+        private static string Found(SheetRowModel model, int column)
+        {
+            var c = model.Columns[column];
+            return c.CanSet
+                ? "return " + column + ";"
+                : "throw new global::System.NotSupportedException(" + Literal("The sheet has a column for " + model.TypeName + "." + c.MemberName
+                    + ", which is init-only, and its SheetMapper cannot set that on this target framework. Give the property a set accessor, target .NET 8 or later, or exclude it with [SheetColumn(Ignore = true)].") + ");";
         }
 
         private static string Matches(string name)

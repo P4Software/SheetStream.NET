@@ -48,6 +48,30 @@ namespace SheetStream.Generators
             Category,
             DiagnosticSeverity.Info,
             isEnabledByDefault: true);
+
+        public static readonly DiagnosticDescriptor NameTaken = new DiagnosticDescriptor(
+            "SSG006",
+            "A [SheetRow] type uses a name that the generated code needs",
+            "'{0}' declares '{1}', a name the SheetStream generator adds to the type: rename the member and keep its header with [SheetColumn(\"{1}\")]",
+            Category,
+            DiagnosticSeverity.Error,
+            isEnabledByDefault: true);
+
+        public static readonly DiagnosticDescriptor FileLocalType = new DiagnosticDescriptor(
+            "SSG007",
+            "File-local types cannot be [SheetRow] types",
+            "'{0}' is a file-local type, which generated code in another file cannot extend: remove the 'file' modifier",
+            Category,
+            DiagnosticSeverity.Error,
+            isEnabledByDefault: true);
+
+        public static readonly DiagnosticDescriptor LanguageVersionTooOld = new DiagnosticDescriptor(
+            "SSG008",
+            "[SheetRow] needs C# 8 or later",
+            "The SheetMapper of '{0}' needs C# 8 or later and this project uses C# {1}: set <LangVersion>8.0</LangVersion> or later in the project file, which works for .NET Framework too, or remove [SheetRow] to use reflection",
+            Category,
+            DiagnosticSeverity.Error,
+            isEnabledByDefault: true);
     }
 
     /// <summary>
@@ -68,6 +92,9 @@ namespace SheetStream.Generators
                 "SSG003" => Diagnostics.NoMappableMembers,
                 "SSG004" => Diagnostics.GenericTypeNotSupported,
                 "SSG005" => Diagnostics.CannotAutoRegister,
+                "SSG006" => Diagnostics.NameTaken,
+                "SSG007" => Diagnostics.FileLocalType,
+                "SSG008" => Diagnostics.LanguageVersionTooOld,
                 _ => throw new InvalidOperationException("Unknown diagnostic id " + Id),
             };
             var args = new object[Arguments.Count];

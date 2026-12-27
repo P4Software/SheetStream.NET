@@ -1,3 +1,4 @@
+using System.Linq;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -31,14 +32,27 @@ namespace SheetStream.Generators
                 && compilation is CSharpCompilation csharp
                 && csharp.LanguageVersion >= LanguageVersion.CSharp9);
 
-            context.RegisterSourceOutput(models.Combine(canUseModuleInitializer), static (spc, pair) =>
+            // File names are compared without regard to case, and types are not. Two generated files with one name stop the
+            // whole generator, which would cost every type of the project its mapper, so those names get a suffix.
+            var sameNames = models.Select(static (model, _) => model.HintName).Collect().Select(static (names, _) =>
+                new EquatableArray<string>(names.GroupBy(n => n, System.StringComparer.OrdinalIgnoreCase).Where(g => g.Count() > 1).SelectMany(g => g).ToList()));
+
+            context.RegisterSourceOutput(models.Combine(canUseModuleInitializer).Combine(sameNames), static (spc, input) =>
             {
-                var (model, moduleInitializer) = pair;
+                var ((model, moduleInitializer), clashing) = input;
                 foreach (var diagnostic in model.Diagnostics) spc.ReportDiagnostic(diagnostic.ToDiagnostic());
                 if (model.HasErrors || model.Columns.Count == 0) return;
                 var source = SheetRowEmitter.Emit(model, moduleInitializer && model.IsAccessibleAtModuleLevel);
-                spc.AddSource(model.HintName + ".SheetMapper.g.cs", SourceText.From(source, System.Text.Encoding.UTF8));
+                var file = clashing.Contains(model.HintName) ? model.HintName + "." + StableHash(model.HintName) : model.HintName;
+                spc.AddSource(file + ".SheetMapper.g.cs", SourceText.From(source, System.Text.Encoding.UTF8));
             });
+        }
+
+        private static string StableHash(string text)
+        {
+            var hash = 2166136261;
+            foreach (var c in text) hash = unchecked((hash ^ c) * 16777619);
+            return hash.ToString("x8", System.Globalization.CultureInfo.InvariantCulture);
         }
     }
 }

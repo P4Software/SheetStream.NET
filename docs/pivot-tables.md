@@ -37,6 +37,8 @@ The header texts are needed because the source sheet has already been streamed i
 
 The source sheet may be the pivot's own sheet (a pivot next to its data) or any sheet added earlier. It must exist in the workbook when `AddPivotTable` is called.
 
+Leave room around a pivot. Excel works out its size when the file opens, so SheetStream cannot check it: of two pivots placed on the same cells, Excel shows the second as a single cell, and a pivot that grows covers what is written beside it. One sheet for each pivot is the safe choice.
+
 ## Placing fields
 
 | Method | Excel area | Notes |

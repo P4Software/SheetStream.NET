@@ -85,7 +85,10 @@ namespace SheetStream
 
         internal int RuleCount => _rules.Count;
 
-        /// <summary>Formats cells whose value compares to one or two values or formulas (written without "=").</summary>
+        /// <summary>
+        /// Formats cells whose value compares to one or two values or formulas (written without "="). As in a formula, a
+        /// text needs its quotes: <c>CellValue(ConditionalOperator.Equal, "\"Open\"", style)</c>.
+        /// </summary>
         public ConditionalFormatting CellValue(ConditionalOperator op, string value1, DifferentialStyle style, string? value2 = null)
         {
             if (value1 == null) throw new ArgumentNullException(nameof(value1));

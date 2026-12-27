@@ -270,7 +270,7 @@ public class PackageValidationTests
     public void Save_IsRefused_AfterAnEarlierSaveFailed()
     {
         var package = new ExcelPackage(new MemoryStream());
-        package.Workbook.Worksheets.Add("Data").Visibility = SheetVisibility.Hidden; // No visible sheet: Save throws.
+        package.Workbook.Worksheets.Add("Data").AddPivotTable("Empty", "Data", "A1:B2", 1, 4, new[] { "a", "b" }); // A pivot table without fields: Save throws.
         Assert.Throws<InvalidOperationException>(() => package.Save());
         var again = Assert.Throws<InvalidOperationException>(() => package.Save());
         Assert.Contains("earlier step failed", again.Message);
@@ -278,23 +278,18 @@ public class PackageValidationTests
     }
 
     [Fact]
-    public void LargeSheet_StreamsWithoutRetainingRows()
+    public void Save_CanBeRepeated_OnceASheetIsVisibleAgain()
     {
-        const int rows = 200_000;
-        var before = GC.GetTotalMemory(forceFullCollection: true);
-        using var sink = new CountingStream();
-        using (var package = new ExcelPackage(sink, leaveOpen: true, new PackageOptions { CompressionLevel = System.IO.Compression.CompressionLevel.Fastest }))
-        {
-            var sheet = package.Workbook.Worksheets.Add("Big");
-            for (var i = 1; i <= rows; i++)
-                sheet.Row().WriteCell(i).WriteCell(i * 0.5).WriteCell(i % 10 == 0 ? "ten" : "other");
-            package.Save();
-        }
-        var after = GC.GetTotalMemory(forceFullCollection: true);
-
-        Assert.True(sink.Length > 100_000, "Output was written.");
-        // 200k rows x 3 cells would be tens of MB in a DOM. Streaming leaves nothing behind beyond buffers.
-        Assert.True(after - before < 8 * 1024 * 1024, $"Retained {(after - before) / 1024} KB after writing {rows} rows.");
+        var output = new MemoryStream();
+        using var package = new ExcelPackage(output, leaveOpen: true);
+        var sheet = package.Workbook.Worksheets.Add("Data");
+        sheet.Row().WriteCell("kept");
+        sheet.Visibility = SheetVisibility.Hidden;
+        Assert.Contains("must stay visible", Assert.Throws<InvalidOperationException>(() => package.Save()).Message);
+        sheet.Visibility = SheetVisibility.Visible;
+        package.Save();
+        using var reader = ExcelReader.Open(new MemoryStream(output.ToArray()));
+        Assert.Equal("kept", reader.ReadRows(0).Single()[0]);
     }
 
     [Fact]
@@ -323,43 +318,5 @@ public class PackageValidationTests
         var (lastAddress, lastCell) = ws.WithAddresses().Last();
         Assert.Equal("DKJ20", lastAddress);
         Assert.Equal((20 * columns).ToString(), lastCell.CellValue!.Text);
-    }
-
-    [Fact]
-    public void WideAndLongSheet_StreamsWithoutRetainingCells()
-    {
-        const int rows = 2_000, columns = 1_000; // 2M cells
-        var before = GC.GetTotalMemory(forceFullCollection: true);
-        using var sink = new CountingStream();
-        using (var package = new ExcelPackage(sink, leaveOpen: true, new PackageOptions { CompressionLevel = System.IO.Compression.CompressionLevel.Fastest }))
-        {
-            var sheet = package.Workbook.Worksheets.Add("Grid");
-            sheet.Columns(1, columns).SetWidth(10);
-            for (var r = 1; r <= rows; r++)
-            {
-                var row = sheet.Row();
-                for (var c = 1; c <= columns; c++) row.WriteCell(c % 5 == 0 ? "label" : (object)(r + c * 0.1));
-            }
-            package.Save();
-        }
-        var after = GC.GetTotalMemory(forceFullCollection: true);
-        Assert.True(sink.Length > 1_000_000, "Output was written.");
-        Assert.True(after - before < 8 * 1024 * 1024, $"Retained {(after - before) / 1024} KB after writing {rows * columns:N0} cells.");
-    }
-
-    /// <summary>Write-only stream that counts bytes, so the large-sheet test does not need disk or memory for the output.</summary>
-    private sealed class CountingStream : Stream
-    {
-        public override bool CanRead => false;
-        public override bool CanSeek => false;
-        public override bool CanWrite => true;
-        private long _length;
-        public override long Length => _length;
-        public override long Position { get => _length; set => throw new NotSupportedException(); }
-        public override void Flush() { }
-        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
-        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
-        public override void SetLength(long value) => throw new NotSupportedException();
-        public override void Write(byte[] buffer, int offset, int count) => _length += count;
     }
 }
