@@ -1029,6 +1029,10 @@ namespace SheetStream
         /// ExcelReader, other libraries) show it. Pass the value yourself with the other overloads when you
         /// already know it.
         /// </summary>
+        /// <exception cref="ArgumentException">
+        /// The formula has <c>;</c> between arguments, a decimal comma outside a function, or a parenthesis, bracket or
+        /// quote without its partner. Write the English form: <c>SUM(A1,B1)*1.21</c>.
+        /// </exception>
         public RowWriter WriteFormula(string formula, CellStyle? style = null)
         {
             var text = PrepareFormula(formula);
@@ -1128,7 +1132,7 @@ namespace SheetStream
         private string PrepareFormula(string formula)
         {
             if (string.IsNullOrWhiteSpace(formula)) throw new ArgumentException("Formula cannot be empty.", nameof(formula));
-            FormulaText.EnsureCommaSeparators(formula, nameof(formula));
+            FormulaText.EnsureWellFormed(formula, nameof(formula));
             EnsureOpen();
             EnsureColumn(); // Before the workbook is marked as holding formulas: a refused formula leaves nothing behind.
             _sheet.Workbook.HasFormulas = true;
