@@ -2,6 +2,15 @@
 
 All notable changes to SheetStream. Versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.7.3 (unreleased)
+
+### Fixed
+
+- **Formulas with a decimal comma are refused where it can be told.** `A1*1,21` has to be written `A1*1.21`; Excel could not open the file. The call throws `ArgumentException`. Ranges joined by a comma, as in `LARGE((A1:B1,A2:B2),1)`, are fine. **Directly inside a function a decimal comma cannot be recognised:** `SUM(A1*1,21)` is a valid formula that adds 21, so it is written as it is and gives a wrong result.
+- **Formulas with unpaired parentheses, brackets, braces or quotes are refused**, and so are empty parentheses that belong to no function. Excel could not open the file, except for a defined name with an unclosed parenthesis, which it turned into `#REF!`. The message says what is missing.
+
+Both checks cover `WriteFormula`, `Cells[...].Formula`, conditional formats, validation and defined names. Formulas already in a workbook you edit or fill are not checked.
+
 ## 0.7.2 (2026-12-26)
 
 The cases in which 0.7.1 still wrote a workbook Excel refuses to open while `Save()` reported success. Where the library now throws, the file could not be opened in Excel before; other programs may have read it.

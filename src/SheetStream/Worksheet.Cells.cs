@@ -321,7 +321,7 @@ namespace SheetStream
             get => _sheet.GetBufferedCell(Row, Column, false)?.Formula;
             set
             {
-                if (value != null) FormulaText.EnsureCommaSeparators(value, nameof(value));
+                if (value != null) FormulaText.EnsureWellFormed(value, nameof(value));
                 var c = _sheet.GetBufferedCellForContentChange(Row, Column);
                 c.Formula = value;
                 c.Value = null;

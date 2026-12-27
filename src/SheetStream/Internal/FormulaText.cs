@@ -7,34 +7,113 @@ namespace SheetStream.Internal
     internal static class FormulaText
     {
         /// <summary>
-        /// Refuses a formula that separates arguments with <c>;</c>, as Excel shows them where the comma is the decimal
-        /// sign. Files always hold the English form, and Excel cannot open a workbook with the other one. A semicolon is
-        /// fine inside text, a quoted sheet name, a column name in brackets and an array constant (<c>{1;2}</c>).
+        /// Refuses the mistakes in a formula that can be told without knowing its functions and that Excel cannot open a
+        /// workbook with: <c>;</c> between arguments and a decimal comma, which is how Excel shows formulas in many
+        /// languages, and parentheses, braces, brackets or quotes that do not pair up. (A defined name with an unclosed
+        /// parenthesis does open, but as <c>#REF!</c>.) A decimal comma directly inside a function's parentheses cannot be
+        /// told from two arguments: <c>SUM(A1*1,21)</c> is a valid formula with another meaning.
         /// </summary>
-        public static void EnsureCommaSeparators(string formula, string parameterName)
+        /// <remarks>Runs for every formula written, so it allocates nothing.</remarks>
+        public static void EnsureWellFormed(string formula, string parameterName)
         {
-            if (formula.IndexOf(';') < 0) return; // Nearly every formula.
-            var braces = 0;
+            // One bit for each open parenthesis, the innermost lowest: set when it only groups, clear when it holds the
+            // arguments of a function. Beyond 64 levels the outermost are taken for functions, where every comma is fine.
+            ulong groups = 0;
+            var depth = 0;
             for (var i = 0; i < formula.Length; i++)
             {
                 switch (formula[i])
                 {
                     case '"':
                     case '\'':
-                        // A doubled quote closes and reopens, which comes to the same. An unfinished one runs to the end.
-                        i = formula.IndexOf(formula[i], i + 1);
-                        if (i < 0) return;
+                        // A doubled quote closes and reopens, which comes to the same.
+                        var quote = formula[i];
+                        i = formula.IndexOf(quote, i + 1);
+                        if (i < 0) Refuse(formula, quote == '"' ? "has a text without its closing \"" : "has a sheet name without its closing '", parameterName);
                         break;
                     case '[':
                         i = SkipBrackets(formula, i);
+                        if (i >= formula.Length) Refuse(formula, "is missing a closing ]", parameterName);
                         break;
-                    case '{': braces++; break;
-                    case '}': braces--; break;
-                    case ';' when braces <= 0:
-                        var shown = formula.Length > 100 ? formula.Substring(0, 100) + "..." : formula;
-                        throw new ArgumentException($"The formula '{shown}' separates arguments with ';', and Excel cannot open a workbook that holds it. A file stores formulas in English form, whatever the language of Excel: ',' between arguments, '.' in decimal numbers and English function names, as in SUM(A1,B1). Excel shows them in the user's own form.", parameterName);
+                    case '{':
+                        // An array constant: only values, with separators of its own.
+                        i = SkipArray(formula, i);
+                        if (i >= formula.Length) Refuse(formula, "is missing a closing }", parameterName);
+                        break;
+                    case ']':
+                    case '}':
+                        Refuse(formula, $"has a {formula[i]} that closes nothing", parameterName);
+                        break;
+                    case '(':
+                        // LAMBDA(...)(5) calls what the first parentheses return.
+                        var calls = i > 0 && (IsNameChar(formula[i - 1]) || formula[i - 1] == ')');
+                        if (!calls && NextIs(formula, i + 1, ')')) Refuse(formula, "has parentheses with nothing in them", parameterName);
+                        groups = groups << 1 | (calls ? 0UL : 1UL);
+                        depth++;
+                        break;
+                    case ')':
+                        if (--depth < 0) Refuse(formula, "has a ) that closes nothing", parameterName);
+                        groups >>= 1;
+                        break;
+                    case ';':
+                        RefuseForm(formula, "separates arguments with ';'", parameterName);
+                        break;
+                    case ',':
+                        // Outside a function's arguments a comma joins ranges, as in LARGE((A1:B1,A2:B2),1). Numbers cannot be joined.
+                        if ((depth == 0 || (groups & 1) != 0) && (NumberEndsAt(formula, i - 1) || NumberStartsAt(formula, i + 1)))
+                            RefuseForm(formula, "has a comma next to a number outside the arguments of a function, as in 1,21 for 1.21", parameterName);
+                        break;
                 }
             }
+            if (depth > 0) Refuse(formula, depth == 1 ? "is missing a closing )" : $"is missing {depth} closing )", parameterName);
+        }
+
+        private static void RefuseForm(string formula, string problem, string parameterName)
+            => throw new ArgumentException($"The formula '{Shorten(formula)}' {problem}, and Excel cannot open a workbook that holds it. A file stores formulas in English form, whatever the language of Excel: ',' between arguments, '.' in decimal numbers and English function names, as in SUM(A1,B1)*1.21. Excel shows them in the user's own form.", parameterName);
+
+        private static void Refuse(string formula, string problem, string parameterName)
+            => throw new ArgumentException($"The formula '{Shorten(formula)}' {problem}. Excel cannot use it, and in most places cannot open the workbook that holds it.", parameterName);
+
+        private static string Shorten(string formula) => formula.Length > 100 ? formula.Substring(0, 100) + "..." : formula;
+
+        private static bool NextIs(string s, int i, char wanted)
+        {
+            while (i < s.Length && char.IsWhiteSpace(s[i])) i++;
+            return i < s.Length && s[i] == wanted;
+        }
+
+        private static bool IsDigit(char c) => c >= '0' && c <= '9';
+
+        /// <summary>True when the word that starts at or after a position is a number: it begins with a digit, which no name does, and is not a row (<c>2:2</c>).</summary>
+        private static bool NumberStartsAt(string s, int i)
+        {
+            while (i < s.Length && char.IsWhiteSpace(s[i])) i++;
+            if (i >= s.Length || !(IsDigit(s[i]) || (s[i] == '.' && i + 1 < s.Length && IsDigit(s[i + 1])))) return false;
+            while (i < s.Length && IsNameChar(s[i])) i++;
+            return i >= s.Length || s[i] != ':';
+        }
+
+        /// <summary>The same for the word that ends at or before a position.</summary>
+        private static bool NumberEndsAt(string s, int i)
+        {
+            while (i >= 0 && char.IsWhiteSpace(s[i])) i--;
+            var end = i;
+            while (i >= 0 && IsNameChar(s[i])) i--;
+            if (i == end || !(IsDigit(s[i + 1]) || (s[i + 1] == '.' && i + 2 <= end && IsDigit(s[i + 2])))) return false;
+            return i < 0 || (s[i] != ':' && s[i] != '$' && s[i] != '!'); // 1:1, $1:$1
+        }
+
+        /// <summary>Index of the brace that closes the array constant at <paramref name="open"/>, or the length when there is none.</summary>
+        private static int SkipArray(string formula, int open)
+        {
+            for (var i = open + 1; i < formula.Length; i++)
+            {
+                if (formula[i] == '}') return i;
+                if (formula[i] != '"') continue;
+                i = formula.IndexOf('"', i + 1);
+                if (i < 0) break;
+            }
+            return formula.Length;
         }
 
         /// <summary>Index of the bracket that closes the one at <paramref name="open"/>. Inside brackets an apostrophe escapes the next character.</summary>

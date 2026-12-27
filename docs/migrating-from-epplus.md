@@ -153,7 +153,7 @@ The file is built into a temporary file and streamed to the response, so memory 
 | `ws.Cells[1, 1, 1, n].Style.Font.Bold = true` on a header row | `var bold = Styles.Create(o => o.Font.Bold = true); ws.Row(1).WriteCells(bold, headers)` |
 | `ws.Cells[ws.Dimension.Address].AutoFitColumns()` at the end | `ws.AutoFitColumns()` **before the first row** (it measures rows as they stream) |
 | `ws.Cells[r, c].Value = v` | `ws.Row(r).WriteCell(v)` or `ws.Cells[r, c].Value = v` |
-| `ws.Cells[r, c].Formula = "SUM(A1:A9)"` | `row.WriteFormula("SUM(A1:A9)")`; English form, a `;` between arguments throws |
+| `ws.Cells[r, c].Formula = "SUM(A1:A9)"` | `row.WriteFormula("SUM(A1:A9)")`; English form: a `;` between arguments, a decimal comma outside a function or an unpaired parenthesis throws |
 | `cell.Style.Numberformat.Format = "0.00%"` | `Styles.Create(o => o.NumberFormat = "0.00%")` |
 | `cell.Style.Border.BorderAround(ExcelBorderStyle.Thin)` | `Styles.Create(o => o.Border.Style = BorderStyle.Thin)` |
 | `ws.Column(2).Width = 20` | `ws.Column(2).SetWidth(20)` |

@@ -417,8 +417,8 @@ internal sealed class RawCellScript
         return string.IsNullOrWhiteSpace(text) ? "A" + text + "1" : AsFormula(text);
     }
 
-    /// <summary>A bare semicolon in a formula is refused, so a text that has one goes in quotes.</summary>
-    private static string AsFormula(string text) => text.Contains(';') ? "\"" + text.Replace("\"", "\"\"") + "\"" : text;
+    /// <summary>A formula with bare separators or unpaired brackets is refused, so a text that has any goes in quotes.</summary>
+    private static string AsFormula(string text) => text.IndexOfAny(new[] { ';', ',', '(', ')', '[', ']', '{', '}', '"', '\'' }) >= 0 ? "\"" + text.Replace("\"", "\"\"") + "\"" : text;
 
     private static double Finite(double value) => double.IsNaN(value) || double.IsInfinity(value) ? 0.5 : value;
 
