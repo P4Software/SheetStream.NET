@@ -9,8 +9,8 @@ namespace SheetStream.Internal
         /// <summary>
         /// Refuses the mistakes in a formula that can be told without knowing its functions and that Excel cannot open a
         /// workbook with: <c>;</c> between arguments and a decimal comma, which is how Excel shows formulas in many
-        /// languages, and parentheses, braces, brackets or quotes that do not pair up. (A defined name with an unclosed
-        /// parenthesis does open, but as <c>#REF!</c>.) A decimal comma directly inside a function's parentheses cannot be
+        /// languages, parentheses, braces, brackets or quotes that do not pair up, and operators or values with nothing between or
+        /// beside them (<c>A1+</c>, <c>A1**B1</c>, <c>A1 5</c>). (A defined name with some of these does open, but as <c>#REF!</c>.) A decimal comma directly inside a function's parentheses cannot be
         /// told from two arguments: <c>SUM(A1*1,21)</c> is a valid formula with another meaning.
         /// </summary>
         /// <remarks>Runs for every formula written, so it allocates nothing.</remarks>
@@ -20,7 +20,14 @@ namespace SheetStream.Internal
             // arguments of a function. Beyond 64 levels the outermost are taken for functions, where every comma is fine.
             ulong groups = 0;
             var depth = 0;
-            for (var i = 0; i < formula.Length; i++)
+            // What stands before the current position: Value, '(' or ',' (or nothing yet), or the operator that waits for a value.
+            const char Value = 'v';
+            const char Nothing = '\0';
+            var last = Nothing;
+            // The caller may still have the "=" people type in front, and Excel forgives a second one.
+            var start = 0;
+            for (var equals = 0; start < formula.Length && (char.IsWhiteSpace(formula[start]) || (formula[start] == '=' && equals++ < 2)); start++) { }
+            for (var i = start; i < formula.Length; i++)
             {
                 switch (formula[i])
                 {
@@ -28,15 +35,20 @@ namespace SheetStream.Internal
                     case '\'':
                         // A doubled quote closes and reopens, which comes to the same.
                         var quote = formula[i];
+                        if (quote == '"' && last == Value && formula[i - 1] != '"') RefuseMissingOperator(formula, i, parameterName);
+                        last = Value;
                         i = formula.IndexOf(quote, i + 1);
                         if (i < 0) Refuse(formula, quote == '"' ? "has a text without its closing \"" : "has a sheet name without its closing '", parameterName);
                         break;
                     case '[':
                         i = SkipBrackets(formula, i);
+                        last = Value;
                         if (i >= formula.Length) Refuse(formula, "is missing a closing ]", parameterName);
                         break;
                     case '{':
                         // An array constant: only values, with separators of its own.
+                        if (last == Value) RefuseMissingOperator(formula, i, parameterName);
+                        last = Value;
                         i = SkipArray(formula, i);
                         if (i >= formula.Length) Refuse(formula, "is missing a closing }", parameterName);
                         break;
@@ -50,9 +62,12 @@ namespace SheetStream.Internal
                         if (!calls && NextIs(formula, i + 1, ')')) Refuse(formula, "has parentheses with nothing in them", parameterName);
                         groups = groups << 1 | (calls ? 0UL : 1UL);
                         depth++;
+                        last = '(';
                         break;
                     case ')':
-                        if (--depth < 0) Refuse(formula, "has a ) that closes nothing", parameterName);
+                        if (depth-- == 0) Refuse(formula, "has a ) that closes nothing", parameterName);
+                        if (IsOperator(last) || (last == ',' && (groups & 1) != 0)) RefuseMissingValue(formula, "after", last, parameterName);
+                        last = Value;
                         groups >>= 1;
                         break;
                     case ';':
@@ -62,11 +77,75 @@ namespace SheetStream.Internal
                         // Outside a function's arguments a comma joins ranges, as in LARGE((A1:B1,A2:B2),1). Numbers cannot be joined.
                         if ((depth == 0 || (groups & 1) != 0) && (NumberEndsAt(formula, i - 1) || NumberStartsAt(formula, i + 1)))
                             RefuseForm(formula, "has a comma next to a number outside the arguments of a function, as in 1,21 for 1.21", parameterName);
+                        if (IsOperator(last)) RefuseMissingValue(formula, "after", last, parameterName);
+                        // A function can leave an argument out, IF(A1>0,,5); ranges cannot be joined with nothing.
+                        if (last != Value && (depth == 0 || (groups & 1) != 0)) RefuseMissingValue(formula, "before", ',', parameterName);
+                        last = ',';
+                        break;
+                    case '+':
+                    case '-':
+                        // Also signs, of which there can be several: A1*-1, --A1.
+                        if (last == ':') RefuseMissingValue(formula, "after", last, parameterName);
+                        last = formula[i];
+                        break;
+                    case '@': // Before a value: "this row only".
+                        last = '@';
+                        break;
+                    case '%':
+                        if (last != Value) RefuseMissingValue(formula, "before", '%', parameterName);
+                        break;
+                    case '*':
+                    case '/':
+                    case '^':
+                    case '&':
+                    case '=':
+                    case '<':
+                    case '>':
+                    case ':':
+                        if (last != Value)
+                        {
+                            if (IsOperator(last)) RefuseMissingValue(formula, "after", last, parameterName);
+                            RefuseMissingValue(formula, "before", formula[i], parameterName);
+                        }
+                        last = formula[i];
+                        // <=, >= and <> are one operator, but only without a space inside.
+                        if (i + 1 < formula.Length && ((last == '<' && (formula[i + 1] == '=' || formula[i + 1] == '>')) || (last == '>' && formula[i + 1] == '='))) i++;
+                        break;
+                    default:
+                        // Part of a number, a name or a reference.
+                        if (char.IsWhiteSpace(formula[i])) break;
+                        if (last == Value && StartsWithoutOperator(formula, i)) RefuseMissingOperator(formula, i, parameterName);
+                        last = Value;
                         break;
                 }
             }
             if (depth > 0) Refuse(formula, depth == 1 ? "is missing a closing )" : $"is missing {depth} closing )", parameterName);
+            if (IsOperator(last) || last == ',') RefuseMissingValue(formula, "after", last, parameterName);
+            if (last == Nothing && formula.IndexOf('=') >= 0) Refuse(formula, "is empty", parameterName);
         }
+
+        private static bool IsOperator(char c) => c != 'v' && c != '(' && c != ',' && c != '\0';
+
+        /// <summary>
+        /// True when the character continues neither the word before it nor an intersection of ranges (<c>A1:B1 B1:C1</c>):
+        /// it follows a text, a percentage, an array or a parenthesis directly, or is a number after a space.
+        /// </summary>
+        private static bool StartsWithoutOperator(string s, int i)
+        {
+            var before = s[i - 1];
+            if (before == '"' || before == ')' || before == '}' || before == '%') return s[i] != '!' && s[i] != '#';
+            if (!char.IsWhiteSpace(before) || !NumberStartsAt(s, i)) return false;
+            // 1 1/2 is one and a half.
+            var end = i;
+            while (end < s.Length && IsDigit(s[end])) end++;
+            return !(end < s.Length && s[end] == '/' && NumberEndsAt(s, i - 1));
+        }
+
+        private static void RefuseMissingValue(string formula, string side, char symbol, string parameterName)
+            => Refuse(formula, $"has no value {side} the {symbol}", parameterName);
+
+        private static void RefuseMissingOperator(string formula, int position, string parameterName)
+            => Refuse(formula, $"has two values with no operator between them, at character {position + 1}", parameterName);
 
         private static void RefuseForm(string formula, string problem, string parameterName)
             => throw new ArgumentException($"The formula '{Shorten(formula)}' {problem}, and Excel cannot open a workbook that holds it. A file stores formulas in English form, whatever the language of Excel: ',' between arguments, '.' in decimal numbers and English function names, as in SUM(A1,B1)*1.21. Excel shows them in the user's own form.", parameterName);

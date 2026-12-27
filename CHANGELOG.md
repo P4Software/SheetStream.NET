@@ -2,6 +2,12 @@
 
 All notable changes to SheetStream. Versions follow [Semantic Versioning](https://semver.org/).
 
+## 0.7.4 (2026-12-26)
+
+### Fixed
+
+- **Formulas with a missing value or operator are refused.** `A1+`, `*A1`, `SUM(A1,*B1)`, `A1**B1`, `A1=>B1`, `A1 5` and a bare `=` throw `ArgumentException` with a message that says what is missing and where. Excel could not open the file, or, for some defined names, turned the name into `#REF!`. Signs (`A1*-1`, `--A1`), percentages, arguments left out (`IF(A1>0,,5)`), intersections (`A1:B1 B1:C1`) and fractions (`1 1/2`) are fine. The check covers `WriteFormula`, `Cells[...].Formula`, conditional formats, validation and defined names, not formulas already in a workbook you edit or fill.
+
 ## 0.7.3 (2026-12-26)
 
 ### Fixed

@@ -58,9 +58,10 @@ Write formulas in English form whatever the language of Excel: `SUM(A1,B1*1.21)`
 
 - `;` between arguments;
 - a decimal comma, as in `A1*1,21`;
-- a parenthesis, bracket, brace or quote without its partner.
+- a parenthesis, bracket, brace or quote without its partner;
+- an operator without a value beside it, as in `A1+` or `A1**B1`, or two values without an operator, as in `A1 5`.
 
-**Take care with decimal commas inside a function.** `SUM(A1*1,21)` is a valid formula: it adds `A1*1` and `21`. SheetStream cannot know that you meant 1.21, so the file opens and shows a wrong result. When you build formulas from numbers in C#, format them with `CultureInfo.InvariantCulture`. Other mistakes, such as a missing operand (`A1+`), are not checked either, and Excel cannot open such a file.
+**Take care with decimal commas inside a function.** `SUM(A1*1,21)` is a valid formula: it adds `A1*1` and `21`. SheetStream cannot know that you meant 1.21, so the file opens and shows a wrong result. When you build formulas from numbers in C#, format them with `CultureInfo.InvariantCulture`. SheetStream does not know the functions either: a misspelled name shows `#NAME?`, and a function with too few or too many arguments, such as `ROUND(A1)`, still gives a file Excel cannot open.
 
 `row.WriteFormula("SUM(C2:C101)")` writes the formula and asks Excel to calculate on open. Viewers that do not calculate (file previews, Quick Look, many mobile and web viewers, `ExcelReader`) show such a cell blank unless the file also carries the result. Turn on `sheet.CacheFormulaResults()` before the first row and SheetStream computes the result itself when the formula is simple enough: numbers, references to cells already written on the same sheet, ranges, `+ - * /`, `%`, parentheses and `SUM`, `AVERAGE`, `COUNT`, `COUNTA`, `MIN`, `MAX`, `ROUND`, `ABS`. Anything else (other functions, other sheets, rows not yet written, a division by zero, a formula nested more than 64 levels deep) is written exactly as before, without a value; a wrong value is never written. The sheet keeps about 8 bytes per numeric cell to do this, which is why it is opt-in. When you already know the result, `WriteFormula(formula, cachedValue)` stores it directly.
 
