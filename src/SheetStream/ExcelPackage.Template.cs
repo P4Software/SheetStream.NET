@@ -12,7 +12,8 @@ namespace SheetStream
         /// <summary>
         /// Opens a template workbook (designed in Excel: logo, styled headers, formulas, charts) and writes a
         /// filled copy to <paramref name="outputPath"/>. Open sheets with <c>Workbook.Worksheets.Open(name)</c>
-        /// and stream rows into them; everything you do not touch is copied unchanged. The template may be an ordinary
+        /// and stream rows into them, or append a sheet with <c>Workbook.Worksheets.Add(name)</c>.
+        /// Everything you do not touch is copied unchanged. The template may be an ordinary
         /// workbook (<c>.xlsx</c>, <c>.xlsm</c>) or an Excel template (<c>.xltx</c>, <c>.xltm</c>); the copy is of the type
         /// the extension of <paramref name="outputPath"/> says.
         /// </summary>
@@ -140,6 +141,7 @@ namespace SheetStream
             {
                 foreach (var sheet in Workbook.Worksheets)
                 {
+                    if (!sheet.IsTemplateSheet) continue;
                     written.Add(sheet.TemplatePart!);
                     if (sheet.Stretch is RangeStretch stretch)
                     {
@@ -172,11 +174,12 @@ namespace SheetStream
 
                 // The calculation chain lists formula cells in evaluation order; after filling it is stale, and a
                 // stale chain makes Excel offer a repair. Drop it with its relationship and content type.
+                var addParts = template.StylesMissing || Workbook.Worksheets.Appended.Count != 0;
                 var workbookRels = TemplateSource.RelsPartOf(template.WorkbookPart);
                 using (var r = template.OpenRequiredXml(archive, workbookRels))
                 using (var w = OpenPart(workbookRels))
                     CopyWithout(r, w, x => x.LocalName == "Relationship" && (x.GetAttribute("Type") ?? "").EndsWith("/calcChain", StringComparison.Ordinal),
-                        append: template.StylesMissing ? AddStylesRelationship : (Action<XmlWriter>?)null);
+                        append: addParts ? AddTemplateRelationships : (Action<XmlWriter>?)null);
                 written.Add(workbookRels);
 
                 using (var r = template.OpenRequiredXml(archive, "[Content_Types].xml"))
@@ -184,7 +187,7 @@ namespace SheetStream
                     CopyWithout(r, w, x => x.LocalName == "Override" && template.CalcChainPart != null
                         && string.Equals((x.GetAttribute("PartName") ?? "").TrimStart('/'), template.CalcChainPart, StringComparison.OrdinalIgnoreCase),
                         RewriteWorkbookType,
-                        template.StylesMissing ? w2 => AddStylesType(w2, template.StylesPart) : (Action<XmlWriter>?)null);
+                        addParts ? AddTemplateTypes : (Action<XmlWriter>?)null);
                 written.Add("[Content_Types].xml");
                 if (template.CalcChainPart != null) written.Add(template.CalcChainPart);
 
@@ -323,7 +326,7 @@ namespace SheetStream
         /// Copies <c>workbook.xml</c>, setting <c>fullCalcOnLoad</c> so template formulas that read the new rows
         /// (totals, lookups) show correct values the moment the file opens.
         /// </summary>
-        private static void WriteTemplateWorkbook(XmlReader r, XmlWriter w, Func<string, string, string> nameFormula)
+        private void WriteTemplateWorkbook(XmlReader r, XmlWriter w, Func<string, string, string> nameFormula)
         {
             // Elements that follow calcPr in CT_Workbook; a missing calcPr is inserted before the first of them.
             var afterCalc = new HashSet<string> { "oleSize", "customWorkbookViews", "pivotCaches", "smartTagPr", "smartTagTypes", "webPublishing", "fileRecoveryPr", "webPublishObjects", "extLst" };
@@ -333,9 +336,30 @@ namespace SheetStream
             XmlCopy.CopyStartElement(r, w);
             r.Read();
             var wroteCalc = false;
+            var appendSheets = Workbook.Worksheets.Appended.Count != 0;
+            var names = NewDefinedNames();
             while (!r.EOF && !(r.NodeType == XmlNodeType.EndElement && r.Depth == 0))
             {
                 if (r.NodeType != XmlNodeType.Element || r.Depth != 1) { XmlCopy.CopyNode(r, w); r.Read(); continue; }
+                if (appendSheets && r.LocalName == "sheets" && r.NamespaceURI == OpenXmlNamespaces.Main && !r.IsEmptyElement)
+                {
+                    XmlCopy.CopyStartElement(r, w);
+                    r.Read();
+                    while (!r.EOF && !(r.NodeType == XmlNodeType.EndElement && r.Depth == 1)) XmlCopy.CopySubtree(r, w);
+                    foreach (var added in Workbook.Worksheets.Appended)
+                        WriteSheet(w, added.Sheet, added.Id, added.RelId);
+                    w.WriteEndElement();
+                    r.Read();
+                    appendSheets = false;
+                    continue;
+                }
+
+                // New filters and print settings belong in the original definedNames or just before calcPr.
+                if (names.Count > 0 && (r.LocalName == "calcPr" || afterCalc.Contains(r.LocalName)))
+                {
+                    WriteDefinedNames(w, names);
+                    names.Clear();
+                }
                 if (r.LocalName == "calcPr")
                 {
                     w.WriteStartElement(r.Prefix, r.LocalName, r.NamespaceURI);
@@ -356,8 +380,15 @@ namespace SheetStream
                     WriteCalcPr(w);
                     wroteCalc = true;
                 }
-                if (r.LocalName == "definedNames" && !r.IsEmptyElement)
+                if (r.LocalName == "definedNames" && (!r.IsEmptyElement || names.Count != 0))
                 {
+                    if (r.IsEmptyElement)
+                    {
+                        WriteDefinedNames(w, names);
+                        names.Clear();
+                        r.Read();
+                        continue;
+                    }
                     XmlCopy.CopyStartElement(r, w);
                     r.Read();
                     while (!r.EOF && !(r.NodeType == XmlNodeType.EndElement && r.Depth == 1))
@@ -365,12 +396,16 @@ namespace SheetStream
                         var name = r.NodeType == XmlNodeType.Element ? r.GetAttribute("name") ?? "" : "";
                         XmlCopy.CopySubtree(r, w, formula: formula => nameFormula(name, formula));
                     }
+                    WriteDefinedNames(w, names, wrap: false);
+                    names.Clear();
                     w.WriteEndElement();
                     r.Read();
                     continue;
                 }
                 XmlCopy.CopySubtree(r, w);
             }
+            if (appendSheets) throw new InvalidDataException("The workbook has no sheet list. The file is damaged.");
+            WriteDefinedNames(w, names);
             if (!wroteCalc) WriteCalcPr(w);
             w.WriteEndElement();
             w.WriteEndDocument();
@@ -412,23 +447,22 @@ namespace SheetStream
             w.WriteEndDocument();
         }
 
-        // For a file without a styles part (see TemplateSource.StylesMissing): the copy has one, so it must be listed.
-        private void AddStylesRelationship(XmlWriter w)
+        private void AddTemplateRelationships(XmlWriter w)
         {
-            const string Namespace = "http://schemas.openxmlformats.org/package/2006/relationships";
-            w.WriteStartElement("Relationship", Namespace);
-            w.WriteAttributeString("Id", "sheetStreamStyles");
-            w.WriteAttributeString("Type", OpenXmlNamespaces.Relationships + "/styles");
-            w.WriteAttributeString("Target", "/" + Workbook.Template!.StylesPart);
-            w.WriteEndElement();
+            var template = Workbook.Template!;
+            if (template.StylesMissing)
+                WriteRelationship(w, "sheetStreamStyles", OpenXmlNamespaces.RelStyles, "/" + template.StylesPart);
+            foreach (var added in Workbook.Worksheets.Appended)
+                WriteRelationship(w, added.RelId, OpenXmlNamespaces.RelWorksheet, "/" + added.Part);
         }
 
-        private static void AddStylesType(XmlWriter w, string part)
+        private void AddTemplateTypes(XmlWriter w)
         {
-            w.WriteStartElement("Override", "http://schemas.openxmlformats.org/package/2006/content-types");
-            w.WriteAttributeString("PartName", "/" + part);
-            w.WriteAttributeString("ContentType", "application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml");
-            w.WriteEndElement();
+            var template = Workbook.Template!;
+            if (template.StylesMissing)
+                WriteOverride(w, "/" + template.StylesPart, OpenXmlNamespaces.CtStyles);
+            foreach (var added in Workbook.Worksheets.Appended)
+                WriteOverride(w, "/" + added.Part, OpenXmlNamespaces.CtWorksheet);
         }
 
         /// <summary>True when a formula in the part uses a table column that got another name.</summary>

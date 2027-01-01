@@ -143,11 +143,169 @@ public class TemplateTests
     }
 
     [Fact]
+    public void Template_AppendsSheetsAfterAllOriginalTabs()
+    {
+        var filled = Fill(BuildTemplate(), p =>
+        {
+            var sheets = p.Workbook.Worksheets;
+            var lines = sheets.Open("Lines");
+            lines.Row(5).WriteCell("Filled");
+            Assert.Throws<ArgumentException>(() => sheets.Add("NOTES")); // Not opened, still taken.
+            lines.Row(6).WriteCell("Next");
+
+            var summary = sheets.Add("Summary & totals");
+            Assert.Equal(3, summary.Index);
+            Assert.False(summary.IsTemplateSheet);
+            Assert.Same(summary, sheets["summary & totals"]);
+            summary.Column(1).SetWidth(24);
+            summary.Row().WriteCell("Description").WriteFormula("Lines!D5");
+            Assert.Throws<ArgumentException>(() => sheets.Add("SUMMARY & TOTALS"));
+            summary.Row().WriteCell(new DateTime(2026, 10, 13));
+            sheets.Add("Extra").Cells[1, 1].Value = "Last";
+            Assert.Equal(new[] { "Lines", "Notes", "Summary & totals", "Extra" }, p.Workbook.SheetNames);
+        });
+
+        using var doc = OpenValidated(filled);
+        var book = doc.WorkbookPart;
+        var tabs = book.Workbook.Sheets.Elements<X.Sheet>().ToArray();
+        Assert.Equal(new[] { "Lines", "Notes", "Summary & totals", "Extra" }, tabs.Select(s => s.Name.Value));
+        Assert.Equal(4, tabs.Select(s => s.SheetId.Value).Distinct().Count());
+        Assert.Equal(4, tabs.Select(s => s.Id.Value).Distinct().Count());
+        Assert.NotNull(((WorksheetPart)book.GetPartById(tabs[1].Id)).DrawingsPart);
+        var added = (WorksheetPart)book.GetPartById(tabs[2].Id);
+        Assert.Equal("Lines!D5", added.Worksheet.Descendants<X.CellFormula>().Single().Text);
+        using var reader = ExcelReader.Open(new MemoryStream(filled));
+        Assert.Equal("Next", reader.ReadRows("Lines").Single(r => r.Index == 6)[0]);
+        Assert.Equal(new DateTime(2026, 10, 13), reader.ReadRows("Summary & totals").Last()[0]);
+        Assert.Equal("Last", reader.ReadRows("Extra").Single()[0]);
+    }
+
+    [Fact]
+    public void Template_AppendsWithoutOpeningSheetsAndDoesNotReuseIds()
+    {
+        using var source = new MemoryStream();
+        var bytes = BuildTemplate();
+        source.Write(bytes, 0, bytes.Length);
+        source.Position = 0;
+        using (var doc = SpreadsheetDocument.Open(source, true))
+        {
+            var book = doc.WorkbookPart;
+            var tabs = book.Workbook.Sheets.Elements<X.Sheet>().ToArray();
+            tabs[0].SheetId = 3U;
+            tabs[1].SheetId = 65534U;
+            book.ChangeIdOfPart(book.WorkbookStylesPart, "sheetStreamSheet3");
+        }
+
+        var result = Fill(source.ToArray(), p => p.Workbook.Worksheets.Add("Empty"));
+        using var check = OpenValidated(result);
+        var parts = check.WorkbookPart;
+        var sheets = parts.Workbook.Sheets.Elements<X.Sheet>().ToArray();
+        Assert.Equal(3, sheets.Length);
+        Assert.Equal(3U, sheets[0].SheetId.Value);
+        Assert.Equal(65534U, sheets[1].SheetId.Value);
+        Assert.InRange(sheets[2].SheetId.Value, 1U, 65533U);
+        Assert.NotEqual(3U, sheets[2].SheetId.Value);
+        Assert.Equal("Empty", sheets[2].Name.Value);
+        Assert.NotNull(((WorksheetPart)parts.GetPartById(sheets[2].Id)).Worksheet.GetFirstChild<X.SheetData>());
+    }
+
+    [Fact]
+    public void Template_AppendedSheetUsesItsOwnRelationshipsAndTabPosition()
+    {
+        var source = ExcelPackage.CreateBytes(wb =>
+        {
+            var first = wb.Worksheets.Add("First");
+            first.PageSetup.PrintArea = "A1:A2";
+            first.Row().WriteCell("Item");
+            first.Row().WriteCell(1);
+        });
+        var result = Fill(source, p =>
+        {
+            var s = p.Workbook.Worksheets.Add("More");
+            s.AutoFilter("A1:A2");
+            s.PageSetup.PrintTitleRows = (1, 1);
+            s.AddHyperlink(2, 1, "https://example.org/");
+            s.Row().WriteCell("Link");
+            s.Row().WriteCell("Visit");
+            p.Workbook.Worksheets.Edit("First").Cells["A2"].Value = 2;
+        });
+
+        using var doc = OpenValidated(result);
+        var part = doc.WorkbookPart;
+        var names = part.Workbook.DefinedNames.Elements<X.DefinedName>().ToArray();
+        Assert.Equal(3, names.Length);
+        Assert.Single(names, n => n.LocalSheetId.Value == 0 && n.Name.Value == "_xlnm.Print_Area");
+        Assert.Single(names, n => n.LocalSheetId.Value == 1 && n.Name.Value == "_xlnm._FilterDatabase");
+        Assert.Single(names, n => n.LocalSheetId.Value == 1 && n.Name.Value == "_xlnm.Print_Titles");
+        var added = (WorksheetPart)part.GetPartById(part.Workbook.Sheets.Elements<X.Sheet>().Last().Id);
+        Assert.Equal("https://example.org/", added.HyperlinkRelationships.Single().Uri.AbsoluteUri);
+    }
+
+    [Fact]
+    public void Template_AppendedSheetCanSupplyMissingStylesAndDefinedNames()
+    {
+        using var file = new MemoryStream();
+        var bytes = ExcelPackage.CreateBytes(wb => wb.Worksheets.Add("Old").Row().WriteCell("Item"));
+        file.Write(bytes, 0, bytes.Length);
+        file.Position = 0;
+        using (var doc = SpreadsheetDocument.Open(file, true))
+        {
+            var part = doc.WorkbookPart;
+            part.DeletePart(part.WorkbookStylesPart);
+            part.Workbook.WorkbookProperties = new X.WorkbookProperties { Date1904 = true };
+        }
+
+        var date = new DateTime(2026, 3, 5);
+        var result = Fill(file.ToArray(), p =>
+        {
+            var sheet = p.Workbook.Worksheets.Add("New");
+            sheet.AutoFilter("A1:A2");
+            sheet.Row().WriteCell("When");
+            sheet.Row().WriteCell(date);
+        });
+        using var check = OpenValidated(result);
+        Assert.NotNull(check.WorkbookPart.WorkbookStylesPart);
+        Assert.Equal(1U, check.WorkbookPart.Workbook.DefinedNames.Elements<X.DefinedName>().Single().LocalSheetId.Value);
+        using var reader = ExcelReader.Open(new MemoryStream(result));
+        Assert.Equal(date, reader.ReadRows("New").Last()[0]);
+    }
+
+    [Fact]
+    public void Template_AddRespectsStructureProtectionAndPreservesExistingParts()
+    {
+        var locked = ExcelPackage.CreateBytes(wb =>
+        {
+            wb.Protect();
+            wb.Worksheets.Add("Only").Row().WriteCell(1);
+        });
+        using var original = OpenValidated(Fill(locked, p =>
+        {
+            var s = p.Workbook.Worksheets.Open("Only");
+            s.Row(1).WriteCell(2);
+            Assert.Throws<NotSupportedException>(() => p.Workbook.Worksheets.Add("New"));
+            s.Row(2).WriteCell(3);
+        }));
+        Assert.Single(original.WorkbookPart.WorksheetParts);
+
+        var filled = Fill(BuildTemplate(), p =>
+        {
+            var s = p.Workbook.Worksheets.Add("More");
+            Assert.Throws<NotSupportedException>(() => s.AddTable("MoreItems", "A1:B2"));
+            Assert.Throws<NotSupportedException>(() => s.AddPicture(FeatureTests.TinyPng, 1, 1));
+            Assert.Throws<NotSupportedException>(() => s.AddChart(ChartType.Column, "A1:B2"));
+            Assert.Throws<NotSupportedException>(() => s.AddComment(1, 1, "Note"));
+            s.Row().WriteCell(42);
+        });
+        using var check = OpenValidated(filled);
+        Assert.Single(check.WorkbookPart.WorksheetParts.SelectMany(s => s.TableDefinitionParts));
+    }
+
+    [Fact]
     public void Template_RejectsLayoutChangesAndUnknownSheets()
     {
         using var output = new MemoryStream();
         using var p = ExcelPackage.OpenTemplate(new MemoryStream(BuildTemplate()), output, leaveOpen: true);
-        Assert.Throws<NotSupportedException>(() => p.Workbook.Worksheets.Add("New"));
+        Assert.Throws<ArgumentException>(() => p.Workbook.Worksheets.Add("lines"));
         Assert.Throws<ArgumentException>(() => p.Workbook.Worksheets.Open("Missing"));
         var s = p.Workbook.Worksheets.Open("Lines");
         Assert.Throws<NotSupportedException>(() => s.Column(1).SetWidth(5));

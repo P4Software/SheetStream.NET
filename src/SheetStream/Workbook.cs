@@ -74,8 +74,8 @@ namespace SheetStream
         }
 
         /// <summary>
-        /// Names of the worksheets in tab order. For a workbook opened with <c>ExcelPackage.Edit</c> or <c>OpenTemplate</c> these are
-        /// the sheets of the file, opened or not (chart sheets are left out, since they have no cells); otherwise the sheets added so far.
+        /// Names of the worksheets in tab order, including any original sheets (opened or not) and any added so far.
+        /// Chart sheets are left out, since they have no cells.
         /// </summary>
         /// <example><code>foreach (var name in package.Workbook.SheetNames) package.Workbook.Worksheets.Edit(name);</code></example>
         public IReadOnlyList<string> SheetNames
@@ -84,7 +84,7 @@ namespace SheetStream
             {
                 var names = new List<string>();
                 if (Template != null) foreach (var sheet in Template.Sheets) names.Add(sheet.Name);
-                else foreach (var sheet in Worksheets) names.Add(sheet.Name);
+                foreach (var sheet in Worksheets) if (!sheet.IsTemplateSheet) names.Add(sheet.Name);
                 return names;
             }
         }

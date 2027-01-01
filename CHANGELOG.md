@@ -2,6 +2,12 @@
 
 All notable changes to SheetStream. Versions follow [Semantic Versioning](https://semver.org/); what that means before 1.0 is in the [compatibility policy](https://p4software.github.io/SheetStream.NET/index.html#versions-and-compatibility).
 
+## Unreleased
+
+### Breaking changes
+
+- **`Worksheets.Add` now appends a worksheet in `OpenTemplate` and `Edit`.** It used to throw `NotSupportedException`. The original tabs keep their positions, and `Workbook.SheetNames` includes the new worksheets at the end. A protected workbook structure still prevents adding sheets.
+
 ## 0.8.0 (2026-12-27)
 
 ### Breaking changes
