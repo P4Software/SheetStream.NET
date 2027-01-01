@@ -461,44 +461,10 @@ namespace SheetStream
 
             w.WriteStartElement("sheets");
             foreach (var sheet in Workbook.Worksheets)
-            {
-                w.WriteStartElement("sheet");
-                w.WriteAttributeString("name", sheet.Name);
-                w.WriteAttributeString("sheetId", sheet.Index.ToString(CultureInfo.InvariantCulture));
-                if (sheet.Visibility == SheetVisibility.Hidden) w.WriteAttributeString("state", "hidden");
-                else if (sheet.Visibility == SheetVisibility.VeryHidden) w.WriteAttributeString("state", "veryHidden");
-                w.WriteAttributeString("id", OpenXmlNamespaces.Relationships, SheetRelationshipId(sheet.Index));
-                w.WriteEndElement();
-            }
+                WriteSheet(w, sheet, sheet.Index, SheetRelationshipId(sheet.Index));
             w.WriteEndElement();
 
-            // Built-in names first. Excel registers each AutoFilter through a hidden _FilterDatabase name;
-            // without it some versions report the file as needing repair.
-            var names = new List<(string Name, int? LocalSheet, bool Hidden, string Formula)>();
-            foreach (var sheet in Workbook.Worksheets)
-            {
-                var local = sheet.Index - 1;
-                if (sheet.AutoFilterRange != null)
-                    names.Add(("_xlnm._FilterDatabase", local, true, RangeReference.QuoteSheetName(sheet.Name) + "!" + sheet.AutoFilterRange));
-                if (sheet.PageSetup.PrintAreaFormula is string area) names.Add(("_xlnm.Print_Area", local, false, area));
-                if (sheet.PageSetup.PrintTitlesFormula is string titles) names.Add(("_xlnm.Print_Titles", local, false, titles));
-            }
-            foreach (var dn in Workbook.DefinedNames)
-                names.Add((dn.Name, dn.Scope == null ? (int?)null : dn.Scope.Index - 1, dn.Hidden, dn.Formula));
-            if (names.Count > 0)
-            {
-                w.WriteStartElement("definedNames");
-                foreach (var (name, local, hidden, formula) in names)
-                {
-                    w.WriteStartElement("definedName");
-                    w.WriteAttributeString("name", name);
-                    if (local.HasValue) w.WriteAttributeString("localSheetId", local.Value.ToString(CultureInfo.InvariantCulture));
-                    if (hidden) w.WriteAttributeString("hidden", "1");
-                    w.WriteString(XmlTextUtil.Sanitize(formula));
-                    w.WriteEndElement();
-                }
-                w.WriteEndElement();
-            }
+            WriteDefinedNames(w, NewDefinedNames());
 
             // Formulas are written without cached values, so ask Excel to calculate everything on open.
             if (Workbook.HasFormulas)
@@ -525,6 +491,52 @@ namespace SheetStream
 
             w.WriteEndElement();
             w.WriteEndDocument();
+        }
+
+        private static void WriteSheet(XmlWriter w, Worksheet sheet, int sheetId, string relationshipId)
+        {
+            w.WriteStartElement("sheet", OpenXmlNamespaces.Main);
+            w.WriteAttributeString("name", sheet.Name);
+            w.WriteAttributeString("sheetId", sheetId.ToString(CultureInfo.InvariantCulture));
+            if (sheet.Visibility == SheetVisibility.Hidden) w.WriteAttributeString("state", "hidden");
+            else if (sheet.Visibility == SheetVisibility.VeryHidden) w.WriteAttributeString("state", "veryHidden");
+            w.WriteAttributeString("id", OpenXmlNamespaces.Relationships, relationshipId);
+            w.WriteEndElement();
+        }
+
+        private List<(string Name, int? LocalSheet, bool Hidden, string Formula)> NewDefinedNames()
+        {
+            // Built-in names first. Excel registers each AutoFilter through a hidden _FilterDatabase name;
+            // without it some versions report the file as needing repair.
+            var names = new List<(string Name, int? LocalSheet, bool Hidden, string Formula)>();
+            foreach (var sheet in Workbook.Worksheets)
+            {
+                if (sheet.IsTemplateSheet) continue;
+                var local = sheet.Index - 1;
+                if (sheet.AutoFilterRange != null)
+                    names.Add(("_xlnm._FilterDatabase", local, true, RangeReference.QuoteSheetName(sheet.Name) + "!" + sheet.AutoFilterRange));
+                if (sheet.PageSetup.PrintAreaFormula is string area) names.Add(("_xlnm.Print_Area", local, false, area));
+                if (sheet.PageSetup.PrintTitlesFormula is string titles) names.Add(("_xlnm.Print_Titles", local, false, titles));
+            }
+            foreach (var dn in Workbook.DefinedNames)
+                names.Add((dn.Name, dn.Scope == null ? (int?)null : dn.Scope.Index - 1, dn.Hidden, dn.Formula));
+            return names;
+        }
+
+        private static void WriteDefinedNames(XmlWriter w, List<(string Name, int? LocalSheet, bool Hidden, string Formula)> names, bool wrap = true)
+        {
+            if (names.Count == 0) return;
+            if (wrap) w.WriteStartElement("definedNames", OpenXmlNamespaces.Main);
+            foreach (var (name, local, hidden, formula) in names)
+            {
+                w.WriteStartElement("definedName", OpenXmlNamespaces.Main);
+                w.WriteAttributeString("name", name);
+                if (local.HasValue) w.WriteAttributeString("localSheetId", local.Value.ToString(CultureInfo.InvariantCulture));
+                if (hidden) w.WriteAttributeString("hidden", "1");
+                w.WriteString(XmlTextUtil.Sanitize(formula));
+                w.WriteEndElement();
+            }
+            if (wrap) w.WriteEndElement();
         }
 
         /// <summary>Relationship id of the i-th pivot cache: allocated after the sheets, styles and shared strings.</summary>
@@ -560,7 +572,7 @@ namespace SheetStream
 
         private static void WriteRelationship(XmlWriter w, string id, string type, string target)
         {
-            w.WriteStartElement("Relationship");
+            w.WriteStartElement("Relationship", OpenXmlNamespaces.PackageRelationships);
             w.WriteAttributeString("Id", id);
             w.WriteAttributeString("Type", type);
             w.WriteAttributeString("Target", target);
@@ -604,7 +616,7 @@ namespace SheetStream
 
         private static void WriteOverride(XmlWriter w, string partName, string contentType)
         {
-            w.WriteStartElement("Override");
+            w.WriteStartElement("Override", OpenXmlNamespaces.ContentTypes);
             w.WriteAttributeString("PartName", partName);
             w.WriteAttributeString("ContentType", contentType);
             w.WriteEndElement();

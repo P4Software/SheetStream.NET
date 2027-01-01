@@ -85,7 +85,7 @@ namespace SheetStream
         /// <summary>The owning workbook.</summary>
         public Workbook Workbook { get; }
 
-        /// <summary>1-based position in the workbook, also used as the sheet's part number.</summary>
+        /// <summary>1-based position of the worksheet in the workbook.</summary>
         public int Index { get; }
 
         /// <summary>Tab name.</summary>
@@ -668,7 +668,7 @@ namespace SheetStream
                 PivotTableWriter.Write(package, Workbook, p);
             }
             if (rels.Count > 0)
-                using (var w = package.OpenPart("xl/worksheets/_rels/sheet" + Index.ToString(CultureInfo.InvariantCulture) + ".xml.rels"))
+                using (var w = package.OpenPart(TemplateSource.RelsPartOf(_partName)))
                     rels.WriteTo(w);
         }
 
@@ -681,10 +681,12 @@ namespace SheetStream
         }
 
         /// <summary>Throws when the sheet is written already, or is one of an edited or filled workbook, where only cells can change.</summary>
-        internal void EnsureCanAdd(string what)
+        internal void EnsureCanAdd(string what, bool needsPart = false)
         {
             EnsureNotSealed();
             EnsureNotTemplate(what);
+            // The template save path preserves the original tables, drawings, etc. and their ids.
+            if (needsPart) Workbook.EnsureNotTemplate(what);
         }
 
         internal void EnsureNotTemplate(string what)

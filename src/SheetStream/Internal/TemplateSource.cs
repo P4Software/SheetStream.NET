@@ -22,6 +22,12 @@ namespace SheetStream.Internal
     internal sealed class TemplateSource
     {
         private readonly byte[] _bytes;
+        private readonly HashSet<string> _sheetNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private readonly HashSet<int> _sheetIds = new HashSet<int>();
+        private const string SheetRelPrefix = "sheetStreamSheet";
+        private readonly HashSet<string> _sheetRelIds = new HashSet<string>(StringComparer.Ordinal);
+        private int _nextSheetId = 1, _nextPart = 1;
+        private bool _structureLocked;
 
         private TemplateSource(byte[] bytes, Reading.ReaderOptions limits)
         {
@@ -258,8 +264,14 @@ namespace SheetStream.Internal
                 while (r.Read())
                 {
                     if (r.NodeType != XmlNodeType.Element || r.LocalName != "Relationship") continue;
-                    if (r.GetAttribute("TargetMode") == "External") continue;
                     var id = r.GetAttribute("Id") ?? "";
+                    // External relationships also occupy ids, even though we never follow them.
+                    if (sourcePart == WorkbookPart && id.StartsWith(SheetRelPrefix, StringComparison.Ordinal) && _sheetRelIds.Add(id))
+                    {
+                        Budget.ChargeText(id);
+                        Budget.Charge(48);
+                    }
+                    if (r.GetAttribute("TargetMode") == "External") continue;
                     var type = r.GetAttribute("Type") ?? "";
                     if (kind != null && !type.EndsWith(kind, StringComparison.Ordinal)) continue;
                     var target = Resolve(folder, r.GetAttribute("Target") ?? "");
@@ -275,6 +287,27 @@ namespace SheetStream.Internal
         {
             var folder = part.Contains("/") ? part.Substring(0, part.LastIndexOf('/') + 1) : "";
             return folder + "_rels/" + part.Substring(folder.Length) + ".rels";
+        }
+
+        public bool HasSheetName(string name) => _sheetNames.Contains(name);
+
+        // Tab positions, sheet ids and part numbers are independent. Keep the original ids, even
+        // for non-worksheet tabs, and advance each counter only once over gaps and occupied slots.
+        public (int Id, string RelId, string Part) AllocateSheet()
+        {
+            if (_structureLocked)
+                throw new NotSupportedException("A sheet cannot be added while the workbook structure is protected.");
+            while (_sheetIds.Contains(_nextSheetId)) _nextSheetId++;
+            if (_nextSheetId > 65534) throw new InvalidOperationException("No sheet id is available for another worksheet.");
+
+            for (;;)
+            {
+                var n = (_nextPart++).ToString(CultureInfo.InvariantCulture);
+                var part = WorkbookFolder + "worksheets/sheet" + n + ".xml";
+                var relId = SheetRelPrefix + n;
+                if (!HasPart(part) && !HasPart(RelsPartOf(part)) && !_sheetRelIds.Contains(relId))
+                    return (_nextSheetId++, relId, part);
+            }
         }
 
         private void Parse()
@@ -301,7 +334,6 @@ namespace SheetStream.Internal
                     else if (rel.Type.EndsWith("/vbaProject", StringComparison.Ordinal) || rel.Type.EndsWith("acrosheet", StringComparison.OrdinalIgnoreCase)) HasMacros = true;
                 }
 
-                var sheetNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 var sheetParts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 using (var r = OpenXml(archive, WorkbookPart, held: true) ?? throw new InvalidDataException("The file has no workbook part, so it is not an .xlsx workbook."))
                 {
@@ -319,9 +351,15 @@ namespace SheetStream.Internal
                             }
                             continue;
                         }
+                        if (r.Depth == 1 && r.LocalName == "workbookProtection" && r.NamespaceURI == OpenXmlNamespaces.Main)
+                        {
+                            var locked = r.GetAttribute("lockStructure");
+                            _structureLocked = locked == "1" || string.Equals(locked, "true", StringComparison.OrdinalIgnoreCase);
+                        }
                         if (r.Depth == 0 && r.NamespaceURI == OpenXmlNamespaces.StrictMain)
                             throw new InvalidDataException("The workbook is saved as \"Strict Open XML Spreadsheet\", which can be read but not edited or filled. Open it in Excel and save it as \"Excel Workbook\".");
                         if (r.LocalName != "sheet" || r.NamespaceURI != OpenXmlNamespaces.Main) continue;
+                        if (Int(r.GetAttribute("sheetId")) is int id && _sheetIds.Add(id)) Budget.Charge(32);
                         var rid = r.GetAttribute("id", OpenXmlNamespaces.Relationships) ?? "";
                         if (targets.TryGetValue(rid, out var part))
                         {
@@ -329,7 +367,7 @@ namespace SheetStream.Internal
                             Budget.Charge(4L * (name.Length + part.Length) + 192);
                             // Excel allows neither; here two sheets with one name could not be told apart, and
                             // two sheets sharing a part would be written to the output twice.
-                            if (!sheetNames.Add(name))
+                            if (!_sheetNames.Add(name))
                                 throw new InvalidDataException($"The workbook has more than one sheet named '{Reading.ReadContext.Describe(name)}'. The file is damaged.");
                             if (!sheetParts.Add(part))
                                 throw new InvalidDataException($"Two sheets of the workbook point at the same part '{Reading.ReadContext.Describe(part)}'. The file is damaged.");

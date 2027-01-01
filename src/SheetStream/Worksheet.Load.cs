@@ -228,7 +228,7 @@ namespace SheetStream
                 if (options.AutoFilter && options.PrintHeaders && headers.Length > 0) EnsureCanAdd("A filter");
                 return;
             }
-            EnsureCanAdd("A table");
+            EnsureCanAdd("A table", needsPart: true);
             if (!options.PrintHeaders)
                 throw new ArgumentException("A table needs a header row; set PrintHeaders = true or leave TableName empty.", nameof(options));
             Workbook.EnsureTableNameFree(options.TableName);

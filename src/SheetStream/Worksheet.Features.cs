@@ -329,7 +329,7 @@ namespace SheetStream
         /// </example>
         public ExcelTable AddTable(string name, string range, IReadOnlyList<string>? columnNames = null)
         {
-            EnsureCanAdd("A table");
+            EnsureCanAdd("A table", needsPart: true);
             var r = RangeReference.Parse(range);
             if (r.RowCount < 2) throw new ArgumentException($"Table range {range} needs a header row and at least one data row.", nameof(range));
             foreach (var t in _tables)
@@ -363,7 +363,7 @@ namespace SheetStream
         public ExcelPicture AddPicture(byte[] image, int row, int column, int? widthPixels = null, int? heightPixels = null, string? name = null)
         {
             if (image == null) throw new ArgumentNullException(nameof(image));
-            EnsureCanAdd("A picture");
+            EnsureCanAdd("A picture", needsPart: true);
             ValidateRow(row, nameof(row));
             CellReference.ColumnLetters(column);
             var (ext, w, h) = ExcelPicture.Inspect(image);
@@ -400,7 +400,7 @@ namespace SheetStream
         /// </summary>
         public ExcelChart AddChart(ChartType type, string placement)
         {
-            EnsureCanAdd("A chart");
+            EnsureCanAdd("A chart", needsPart: true);
             var chart = new ExcelChart(type, RangeReference.Parse(placement), this, Workbook.ChartCount + 1);
             Workbook.ChartCount++;
             _charts.Add(chart);
@@ -463,7 +463,7 @@ namespace SheetStream
 
         private PivotTable AddPivotTableCore(string name, string sourceSheet, RangeReference sourceRange, string? sourceTable, IReadOnlyList<string> headers, int row, int column)
         {
-            EnsureCanAdd("A pivot table");
+            EnsureCanAdd("A pivot table", needsPart: true);
             ValidateRow(row, nameof(row));
             CellReference.ColumnLetters(column);
             // Construct first: the constructor validates the headers, and a failed call must not leave the
@@ -491,7 +491,7 @@ namespace SheetStream
         {
             if (text == null) throw new ArgumentNullException(nameof(text));
             if (string.IsNullOrWhiteSpace(author)) throw new ArgumentException("Author cannot be empty.", nameof(author));
-            EnsureCanAdd("A comment");
+            EnsureCanAdd("A comment", needsPart: true);
             ValidateRow(row, nameof(row));
             CellReference.ColumnLetters(column);
             if (text.Length > CellText.MaxLength) throw new ArgumentException($"The comment has {text.Length:N0} characters. Excel cannot open a workbook with more than {CellText.MaxLength:N0} in one.", nameof(text));

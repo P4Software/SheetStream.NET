@@ -67,9 +67,23 @@ Formulas such as `=SUM(Lines[Amount])` follow the table, and the workbook is set
 
 The data is the block of rows written without a gap. Rows after a gap, such as a footer further down, do not count. If a template has no table and you write title, headers and data without a gap between them, SheetStream cannot see where the data begins: set `sheet.FirstDataRow = 5` before the first row.
 
+## Append a worksheet
+
+Use `Worksheets.Add` for a new tab and `Open` or `Edit` for a sheet in the original file. A new sheet goes after all the existing tabs, including any you never opened. For example, after filling the invoice lines and before `package.Save()`:
+
+```csharp
+var summary = package.Workbook.Worksheets.Add("Summary");
+summary.Column(1).SetWidth(24);
+summary.Row().WriteCell("Invoice total").WriteFormula("SUM(Lines[Amount])");
+```
+
+Adding the sheet finishes the current stream of rows. You can write the new sheet with `Row()` or `Cells[...]`. Retrieve it again with `Worksheets["Summary"]`. `Workbook.SheetNames` lists the original worksheets followed by the new ones.
+
+The name must be unique across all tabs, ignoring case. You cannot add a sheet when the workbook structure is protected. Tables, charts, pictures, pivot tables and comments still have to come from the original file.
+
 ## What comes from the template
 
-Column widths, frozen panes, sheet protection, merged cells, validation and formatting rules, charts and pictures belong to the template. So do page setup, visibility and document properties. Changing any of these on a template sheet throws `NotSupportedException` at the call, with a message pointing you back to Excel. New sheets cannot be added either; add them to the template. `package.Workbook.SheetNames` lists the sheets, and `Worksheets.Open(0)` opens one by position.
+Column widths, frozen panes, sheet protection, merged cells, validation and formatting rules, charts and pictures belong to the template. So do page setup, visibility and document properties. Changing any of these on a template sheet throws `NotSupportedException` at the call, with a message pointing you back to Excel.
 
 `Cells[...]` does not work on a sheet opened with `Worksheets.Open`, whose rows stream past. To set single cells, open the sheet with [`Worksheets.Edit`](editing-workbooks.md); one package can edit some sheets and fill others.
 

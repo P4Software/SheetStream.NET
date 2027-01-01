@@ -20,6 +20,10 @@ namespace SheetStream
         private readonly List<Worksheet> _sheets = new List<Worksheet>();
         private readonly HashSet<string> _names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
+        // Only new sheets in an existing file need entries appended to the copied package parts.
+        internal List<(Worksheet Sheet, int Id, string RelId, string Part)> Appended { get; }
+            = new List<(Worksheet, int, string, string)>();
+
         internal WorksheetCollection(Workbook workbook)
         {
             _workbook = workbook;
@@ -54,6 +58,8 @@ namespace SheetStream
         /// <summary>
         /// Adds a worksheet and makes it the current one. A sheet whose rows were being streamed is finished and can
         /// no longer change; one filled through <c>Cells[...]</c> stays open.
+        /// In a workbook opened with <c>Edit</c> or <c>OpenTemplate</c> new sheets follow all the original tabs.
+        /// Tables, pictures, charts, pivot tables and comments cannot be added in that mode.
         /// </summary>
         /// <param name="name">
         /// Tab name: 1 to 31 characters, unique within the workbook (case-insensitive), without any of
@@ -61,17 +67,19 @@ namespace SheetStream
         /// </param>
         public Worksheet Add(string name)
         {
-            if (_workbook.Template != null)
-                throw new NotSupportedException("A sheet cannot be added to a workbook that is opened with Edit or OpenTemplate. Use Worksheets.Edit(name) or Worksheets.Open(name) for the sheets it has, or add the sheet in Excel first.");
             ValidateName(name);
             _workbook.Package.ThrowIfDisposed();
             if (_workbook.Package.IsWritten) throw new InvalidOperationException("Cannot add a worksheet after the package has been saved.");
             _workbook.Package.ThrowIfFailed("Cannot add a worksheet");
 
+            var template = _workbook.Template;
+            var added = template?.AllocateSheet();
             SealCurrent();
 
-            var index = _sheets.Count + 1;
-            var sheet = new Worksheet(_workbook, index, name, "xl/worksheets/sheet" + index.ToString(CultureInfo.InvariantCulture) + ".xml");
+            var index = template == null ? _sheets.Count + 1 : template.Sheets.Count + template.OtherSheets.Count + Appended.Count + 1;
+            var part = added?.Part ?? "xl/worksheets/sheet" + index.ToString(CultureInfo.InvariantCulture) + ".xml";
+            var sheet = new Worksheet(_workbook, index, name, part);
+            if (added.HasValue) Appended.Add((sheet, added.Value.Id, added.Value.RelId, part));
             _sheets.Add(sheet);
             _names.Add(name);
             return sheet;
@@ -220,7 +228,8 @@ namespace SheetStream
             if (name.IndexOfAny(ForbiddenNameChars) >= 0) throw new ArgumentException($"Sheet name '{name}' contains a forbidden character (: \\ / ? * [ ]).", nameof(name));
             XmlTextUtil.EnsureNoControlCharacters(name, "sheet name", nameof(name));
             if (name[0] == '\'' || name[name.Length - 1] == '\'') throw new ArgumentException($"Sheet name '{name}' cannot start or end with an apostrophe.", nameof(name));
-            if (_names.Contains(name)) throw new ArgumentException($"A sheet named '{name}' already exists (names are case-insensitive).", nameof(name));
+            if (_names.Contains(name) || _workbook.Template?.HasSheetName(name) == true)
+                throw new ArgumentException($"A sheet named '{name}' already exists (names are case-insensitive).", nameof(name));
         }
 
         /// <inheritdoc />
